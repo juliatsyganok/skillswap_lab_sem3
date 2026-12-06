@@ -33,6 +33,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+
 	stop, releaseSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer releaseSignals()
 
@@ -43,15 +44,18 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("invalid SKILLSWAP_DATABASE_URL")
 		}
 		defer db.Close()
+
 		ctx, cancel := context.WithTimeout(stop, cfg.CommandTimeout)
 		err = db.PingContext(ctx)
 		cancel()
+
 		if err != nil {
 			return fmt.Errorf("PostgreSQL unavailable: check SKILLSWAP_DATABASE_URL and database status")
 		}
 	}
 
 	server, err := httpapp.NewServer(cfg, logger, func(mux *http.ServeMux, deps httpapp.Dependencies) {
+		registerOffers(mux, deps)
 		registerEngagements(mux, deps, logger)
 		if db != nil {
 			registerAgreements(mux, db, cfg, logger)
@@ -71,8 +75,18 @@ func run(logger *slog.Logger) error {
 	if err := httpapp.Serve(stop, listener, server, cfg.ShutdownTimeout); err != nil {
 		return err
 	}
+
 	logger.Info("server stopped")
 	return nil
+}
+
+func registerOffers(mux *http.ServeMux, deps httpapp.Dependencies) {
+	adapter := httpapi.NewOffersAdapter(deps.Profiles, deps.Discovery)
+	handler := httpapi.NewOffersHandler(adapter, func(ctx context.Context) (string, bool) {
+		id := httpapp.ActorID(ctx)
+		return id, id != ""
+	})
+	mux.HandleFunc("/v1/offers", handler.GetOffers)
 }
 
 func registerEngagements(mux *http.ServeMux, deps httpapp.Dependencies, logger *slog.Logger) {
