@@ -15,6 +15,11 @@ type transferStub struct {
 	completion transfer.CompletionCommand
 }
 
+func (s *transferStub) Cancel(_ context.Context, c transfer.CancellationCommand) (transfer.CancellationResult, error) {
+	s.called = true
+	return transfer.CancellationResult{Result: transfer.Result{AgreementID: c.AgreementID, Status: "canceled"}, Changed: true}, nil
+}
+
 func (s *transferStub) Complete(_ context.Context, c transfer.CompletionCommand) (transfer.CompletionResult, error) {
 	s.completion = c
 	return transfer.CompletionResult{Changed: true}, nil

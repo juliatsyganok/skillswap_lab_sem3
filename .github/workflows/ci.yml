@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/lr4-d]
+    branches: [main, codex/lr4-d, feature/lr4-cancel]
   pull_request:
 
 permissions:

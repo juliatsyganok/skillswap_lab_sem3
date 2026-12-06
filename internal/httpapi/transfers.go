@@ -13,6 +13,7 @@ import (
 )
 
 type TransferService interface {
+	Cancel(context.Context, transfer.CancellationCommand) (transfer.CancellationResult, error)
 	Complete(context.Context, transfer.CompletionCommand) (transfer.CompletionResult, error)
 	Transfer(context.Context, transfer.Command) (transfer.Result, error)
 	GetAgreement(context.Context, string, string) (transfer.Result, error)
@@ -30,6 +31,7 @@ func NewTransferHandler(s TransferService, actor func(context.Context) (string, 
 	return &TransferHandler{Service: s, Actor: actor, Timeout: 5 * time.Second}
 }
 func (h *TransferHandler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /v1/agreements/{id}/cancellation", h.cancel)
 	mux.HandleFunc("POST /v1/agreements/{id}/transfers", h.transfer)
 	mux.HandleFunc("POST /v1/agreements/{id}/completion", h.complete)
 	mux.HandleFunc("GET /v1/agreements/{id}", h.agreement)

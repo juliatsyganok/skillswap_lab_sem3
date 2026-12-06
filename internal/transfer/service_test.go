@@ -12,6 +12,11 @@ type stubRepo struct {
 	err    error
 }
 
+func (s *stubRepo) Cancel(_ context.Context, _ CancellationCommand) (CancellationResult, error) {
+	s.calls++
+	return CancellationResult{Result: s.result, Changed: true}, s.err
+}
+
 func (s *stubRepo) Complete(_ context.Context, _ CompletionCommand) (CompletionResult, error) {
 	return CompletionResult{}, s.err
 }
@@ -33,6 +38,15 @@ func TestTransferValidation(t *testing.T) {
 	}
 	if repo.calls != 0 {
 		t.Fatal("repository called for invalid command")
+	}
+}
+
+func TestCancellationValidation(t *testing.T) {
+	for _, cmd := range []CancellationCommand{{AgreementID: "agreement-1"}, {ActorID: "author"}, {AgreementID: " ", ActorID: "author"}, {AgreementID: "agreement-1", ActorID: " "}} {
+		repo := &stubRepo{}
+		if _, err := NewService(repo).Cancel(context.Background(), cmd); !errors.Is(err, ErrInvalidRequest) || repo.calls != 0 {
+			t.Fatalf("invalid cancellation = %v, repository calls = %d", err, repo.calls)
+		}
 	}
 }
 func TestTransferCallsRepository(t *testing.T) {

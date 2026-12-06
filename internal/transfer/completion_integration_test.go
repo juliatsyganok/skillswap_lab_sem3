@@ -196,6 +196,9 @@ func TestCompletionCompetition(t *testing.T) {
 		{"transfer", "complete", nil, "completed", 3, 1},
 		{"complete", "cancel", ErrInvalidTransition, "completed", 2, 0},
 		{"cancel", "complete", ErrInvalidTransition, "canceled", 2, 0},
+		{"cancel", "transfer", ErrInvalidTransition, "canceled", 2, 0},
+		{"transfer", "cancel", nil, "canceled", 3, 1},
+		{"cancel", "cancel", nil, "canceled", 2, 0},
 	} {
 		t.Run(tc.first+"_then_"+tc.second, func(t *testing.T) {
 			db, _ := completionDB(t)
@@ -237,7 +240,7 @@ FOR EACH ROW EXECUTE FUNCTION block_update();`)
 							ProposalID: "proposal-1", ExpectedRevision: 1,
 						})
 					case "cancel":
-						err = cancelFixtureAgreement(ctx, db)
+						_, err = service.Cancel(ctx, CancellationCommand{AgreementID: "agreement-1", ActorID: "learner"})
 					}
 					done <- err
 				}()
@@ -357,35 +360,4 @@ WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) LIMIT 1`,
 		case <-ticker.C:
 		}
 	}
-}
-
-// The team's cancellation endpoint is developed separately. This test writer
-// exercises the agreed lock order and terminal state on a separate connection.
-func cancelFixtureAgreement(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	a, err := lockAgreement(ctx, tx, "agreement-1", "learner")
-	if err != nil {
-		return err
-	}
-	if a.Status != "active" {
-		return ErrInvalidTransition
-	}
-	slots, err := currentReservations(ctx, tx, a)
-	if err != nil {
-		return err
-	}
-	if err := lockSlots(ctx, tx, slots[a.InitiatorID], slots[a.PartnerID]); err != nil {
-		return err
-	}
-	if err := releaseReservations(ctx, tx, a.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE agreements SET status='canceled', revision=revision+1 WHERE id=$1", a.ID); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

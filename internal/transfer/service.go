@@ -7,6 +7,7 @@ import (
 )
 
 type Repository interface {
+	Cancel(context.Context, CancellationCommand) (CancellationResult, error)
 	Complete(context.Context, CompletionCommand) (CompletionResult, error)
 	Transfer(ctx context.Context, cmd Command) (Result, error)
 	GetAgreement(ctx context.Context, agreementID, actorID string) (Result, error)
@@ -16,6 +17,13 @@ type Repository interface {
 type Service struct{ repo Repository }
 
 func NewService(repo Repository) *Service { return &Service{repo: repo} }
+
+func (s *Service) Cancel(ctx context.Context, cmd CancellationCommand) (CancellationResult, error) {
+	if strings.TrimSpace(cmd.ActorID) == "" || strings.TrimSpace(cmd.AgreementID) == "" {
+		return CancellationResult{}, ErrInvalidRequest
+	}
+	return s.repo.Cancel(ctx, cmd)
+}
 
 func (s *Service) Transfer(ctx context.Context, cmd Command) (Result, error) {
 	if strings.TrimSpace(cmd.ActorID) == "" || strings.TrimSpace(cmd.AgreementID) == "" || strings.TrimSpace(cmd.CommandID) == "" || strings.TrimSpace(cmd.ProposalID) == "" || cmd.ExpectedRevision < 1 {
