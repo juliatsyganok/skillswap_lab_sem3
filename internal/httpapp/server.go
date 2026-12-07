@@ -23,6 +23,11 @@ type AgreementStore interface {
 	GetResponsesByUser(string) ([]domain.Response, error)
 }
 
+type Stores struct {
+	Agreements AgreementStore
+	Profiles   matching.ProfileReader
+}
+
 type Dependencies struct {
 	Agreement  *agreement.Service
 	Responses  agreement.EngagementReader
@@ -37,19 +42,28 @@ func NewServer(
 	cfg Config,
 	logger *slog.Logger,
 	register func(*http.ServeMux, Dependencies),
-	stores ...AgreementStore,
+	stores ...Stores,
 ) (*http.Server, error) {
-	memory := storage.NewInMemoryAgreementStore()
-	profiles := storage.NewInMemoryMatchingStore()
+	var state AgreementStore
+	var profiles matching.ProfileReader
 
-	if err := seedDemo(memory, profiles); err != nil {
-		return nil, fmt.Errorf("seed demo data: %w", err)
-	}
+	if len(stores) > 0 {
+		state = stores[0].Agreements
+		profiles = stores[0].Profiles
 
-	var state AgreementStore = memory
+		if state == nil || profiles == nil {
+			return nil, fmt.Errorf("incomplete storage configuration")
+		}
+	} else {
+		memory := storage.NewInMemoryAgreementStore()
+		users := storage.NewInMemoryMatchingStore()
 
-	if len(stores) > 0 && stores[0] != nil {
-		state = stores[0]
+		if err := seedDemo(memory, users); err != nil {
+			return nil, fmt.Errorf("seed demo data: %w", err)
+		}
+
+		state = memory
+		profiles = users
 	}
 
 	transport := &http.Transport{

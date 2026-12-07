@@ -45,7 +45,7 @@ func run(logger *slog.Logger) error {
 	defer releaseSignals()
 
 	var db *sql.DB
-	var state httpapp.AgreementStore
+	var stores []httpapp.Stores
 
 	if dsn := os.Getenv("SKILLSWAP_DATABASE_URL"); dsn != "" {
 		db, err = sql.Open("pgx", dsn)
@@ -63,7 +63,10 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("PostgreSQL unavailable: check SKILLSWAP_DATABASE_URL and database status")
 		}
 
-		state = storage.NewPostgresAgreementStore(db)
+		stores = append(stores, httpapp.Stores{
+			Agreements: storage.NewPostgresAgreementStore(db),
+			Profiles:   storage.NewPostgresProfileStore(db),
+		})
 
 		logger.Info("using PostgreSQL storage")
 	} else {
@@ -81,7 +84,7 @@ func run(logger *slog.Logger) error {
 				registerAgreements(mux, db, cfg, logger)
 			}
 		},
-		state,
+		stores...,
 	)
 
 	if err != nil {
