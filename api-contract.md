@@ -108,8 +108,9 @@ type OfferInfo struct { ID string; Active bool }
 оборачивающую `domain.ErrNotFound`; на 5xx, сетевую ошибку, превышение лимита
 тела или невалидный JSON — оборачивающую `agreement.ErrDirectoryFailed`;
 на истечение ctx — оборачивающую `ctx.Err()`. `OfferInfo.ID` сверяет и A.
-Пока клиент C не подключён, в `cmd/api` используется
-`agreement.LocalOfferDirectory` поверх общего store.
+В `cmd/api` используется `agreement.HTTPDirectory`, который обращается к
+`GET {SKILLSWAP_UPSTREAM_URL}/v1/offers/{id}`. Демонстрационный сервер
+запускается командой `go run ./cmd/directory`.
 
 ## ЛР4 — завершение договорённости
 
