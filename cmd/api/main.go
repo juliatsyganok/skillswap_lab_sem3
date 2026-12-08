@@ -142,8 +142,10 @@ func registerEngagements(
 	deps httpapp.Dependencies,
 	logger *slog.Logger,
 ) {
-	directory := agreement.LocalOfferDirectory{
-		Offers: deps.Responses,
+	directory := &agreement.HTTPDirectory{
+		Client:  deps.HTTPClient,
+		BaseURL: deps.Config.UpstreamURL,
+		MaxBody: deps.Config.UpstreamMaxBody,
 	}
 
 	handler := &engagementapi.Handler{
