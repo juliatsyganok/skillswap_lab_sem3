@@ -15,6 +15,7 @@ import (
 	"skillswap/internal/engagementapi"
 	"skillswap/internal/httpapi"
 	"skillswap/internal/httpapp"
+	"skillswap/internal/offeredit"
 	"skillswap/internal/storage"
 	"skillswap/internal/transfer"
 
@@ -82,6 +83,16 @@ func run(logger *slog.Logger) error {
 
 			if db != nil {
 				registerAgreements(mux, db, cfg, logger)
+				(&httpapi.OfferEditHandler{
+					Service: offeredit.NewService(&offeredit.PostgresRepository{DB: db}),
+					Actor: func(ctx context.Context) (string, bool) {
+						id := httpapp.ActorID(ctx)
+						return id, id != ""
+					},
+					LogError: func(ctx context.Context, err error) {
+						logger.ErrorContext(ctx, "offer edit failed", "request_id", httpapp.RequestID(ctx), "error", err)
+					},
+				}).Register(mux)
 			}
 		},
 		stores...,
