@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"skillswap/domain"
+	"skillswap/internal/admission"
 	"skillswap/internal/agreement"
 	"skillswap/internal/discovery"
 	"skillswap/internal/matching"
@@ -101,9 +102,21 @@ func NewServer(
 		})
 	}
 
+	settings := cfg.RecommendationSettings()
+
+	limiter := admission.NewLimiter(
+		settings.MaxActive,
+		settings.MaxQueue,
+	)
+
 	server := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           observeRequests(mux, logger, cfg.CommandTimeout),
+		Addr: cfg.Addr,
+		Handler: observeRequests(
+			mux,
+			logger,
+			cfg.CommandTimeout,
+			limiter.Middleware(mux),
+		),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
