@@ -10,12 +10,18 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"skillswap/internal/agreement"
 	"skillswap/internal/engagementapi"
 	"skillswap/internal/httpapi"
 	"skillswap/internal/httpapp"
 	"skillswap/internal/offeredit"
+	"skillswap/internal/rankingpb"
 	"skillswap/internal/storage"
 	"skillswap/internal/transfer"
 
@@ -74,13 +80,33 @@ func run(logger *slog.Logger) error {
 		logger.Info("using in-memory storage")
 	}
 
+	rankingConn, err := grpc.NewClient(
+		cfg.RecommendationSettings().RankingAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay:  100 * time.Millisecond,
+				Multiplier: 1.5,
+				Jitter:     0.2,
+				MaxDelay:   time.Second,
+			},
+			MinConnectTimeout: 200 * time.Millisecond,
+		}),
+	)
+	if err != nil {
+		return fmt.Errorf("invalid SKILLSWAP_RANKING_ADDR: %w", err)
+	}
+	defer rankingConn.Close()
+
+	rankingClient := rankingpb.NewRankingServiceClient(rankingConn)
+
 	server, err := httpapp.NewServer(
 		cfg,
 		logger,
 		func(mux *http.ServeMux, deps httpapp.Dependencies) {
 			registerOffers(mux, deps)
 			registerEngagements(mux, deps, logger)
-			registerRecommendations(mux, deps, db)
+			registerRecommendations(mux, deps, db, rankingClient, logger)
 
 			if db != nil {
 				registerAgreements(mux, db, cfg, logger)
