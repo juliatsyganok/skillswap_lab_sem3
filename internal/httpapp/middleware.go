@@ -38,7 +38,11 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	}{code, message})
 }
 
-func observeRequests(mux *http.ServeMux, logger *slog.Logger, budget time.Duration) http.Handler {
+func observeRequests(mux *http.ServeMux, logger *slog.Logger, budget time.Duration, next ...http.Handler) http.Handler {
+	var handler http.Handler = mux
+	if len(next) > 0 {
+		handler = next[0]
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		id := rand.Text()
@@ -70,7 +74,7 @@ func observeRequests(mux *http.ServeMux, logger *slog.Logger, budget time.Durati
 		ctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		r = r.WithContext(ctx)
-		mux.ServeHTTP(writer, r)
+		handler.ServeHTTP(writer, r)
 	})
 }
 
