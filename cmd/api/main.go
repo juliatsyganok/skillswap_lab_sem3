@@ -82,6 +82,7 @@ func run(logger *slog.Logger) error {
 
 			if db != nil {
 				registerAgreements(mux, db, cfg, logger)
+				httpapi.RegisterPublication(mux, storage.NewPostgresAgreementStore(db), httpapp.ActorID)
 			}
 		},
 		stores...,

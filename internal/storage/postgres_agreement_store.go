@@ -45,6 +45,7 @@ func scanOffer(row scanner) (domain.Offer, error) {
 		&wants,
 		&offer.Format,
 		&offer.Status,
+		&offer.Version,
 	)
 
 	if err != nil {
@@ -66,6 +67,7 @@ func scanResponse(row scanner) (domain.Response, error) {
 		&resp.OfferID,
 		&resp.UserID,
 		&resp.Status,
+		&resp.AgreementID,
 	)
 
 	if err != nil {
@@ -76,9 +78,13 @@ func scanResponse(row scanner) (domain.Response, error) {
 }
 
 func (s *PostgresAgreementStore) GetOffer(id string) (domain.Offer, error) {
-	row := s.db.QueryRow(`
+	return s.GetOfferContext(context.Background(), id)
+}
+
+func (s *PostgresAgreementStore) GetOfferContext(ctx context.Context, id string) (domain.Offer, error) {
+	row := s.db.QueryRowContext(ctx, `
 		SELECT id, author_id, skill_name, skill_level,
-		       wants_in_return, format, status
+		       wants_in_return, format, status, version
 		FROM offers
 		WHERE id = $1
 	`, id)
@@ -87,8 +93,12 @@ func (s *PostgresAgreementStore) GetOffer(id string) (domain.Offer, error) {
 }
 
 func (s *PostgresAgreementStore) GetResponse(id string) (domain.Response, error) {
-	row := s.db.QueryRow(`
-		SELECT id, offer_id, user_id, status
+	return s.GetResponseContext(context.Background(), id)
+}
+
+func (s *PostgresAgreementStore) GetResponseContext(ctx context.Context, id string) (domain.Response, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,'')
 		FROM responses
 		WHERE id = $1
 	`, id)
@@ -99,7 +109,7 @@ func (s *PostgresAgreementStore) GetResponse(id string) (domain.Response, error)
 func (s *PostgresAgreementStore) GetOffers() ([]domain.Offer, error) {
 	rows, err := s.db.Query(`
 		SELECT id, author_id, skill_name, skill_level,
-		       wants_in_return, format, status
+		       wants_in_return, format, status, version
 		FROM offers
 		ORDER BY id
 	`)
@@ -128,7 +138,7 @@ func (s *PostgresAgreementStore) GetOffers() ([]domain.Offer, error) {
 
 func (s *PostgresAgreementStore) ListResponses() ([]domain.Response, error) {
 	return s.readResponses(`
-		SELECT id, offer_id, user_id, status
+		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,'')
 		FROM responses
 		ORDER BY id
 	`)
@@ -136,7 +146,7 @@ func (s *PostgresAgreementStore) ListResponses() ([]domain.Response, error) {
 
 func (s *PostgresAgreementStore) GetResponsesByUser(userID string) ([]domain.Response, error) {
 	return s.readResponses(`
-		SELECT id, offer_id, user_id, status
+		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,'')
 		FROM responses
 		WHERE user_id = $1
 		ORDER BY id
@@ -187,10 +197,11 @@ func (s *PostgresAgreementStore) UpdateResponse(
 
 	var resp domain.Response
 	var authorSlot, learnerSlot string
+	var version sql.NullInt64
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, offer_id, user_id, status,
-		       author_slot_id, learner_slot_id
+		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,''),
+		       author_slot_id, learner_slot_id, offer_version
 		FROM responses
 		WHERE id = $1
 		FOR UPDATE
@@ -199,8 +210,10 @@ func (s *PostgresAgreementStore) UpdateResponse(
 		&resp.OfferID,
 		&resp.UserID,
 		&resp.Status,
+		&resp.AgreementID,
 		&authorSlot,
 		&learnerSlot,
+		&version,
 	)
 
 	if err != nil {
@@ -209,7 +222,7 @@ func (s *PostgresAgreementStore) UpdateResponse(
 
 	offer, err := scanOffer(tx.QueryRowContext(ctx, `
 		SELECT id, author_id, skill_name, skill_level,
-		       wants_in_return, format, status
+		       wants_in_return, format, status, version
 		FROM offers
 		WHERE id = $1
 		FOR UPDATE
@@ -238,6 +251,10 @@ func (s *PostgresAgreementStore) UpdateResponse(
 	}
 
 	if next == domain.ResponseAccepted {
+		if version.Valid && version.Int64 != offer.Version {
+			return domain.Response{}, false, domain.ErrInvalidTransition
+		}
+		resp.AgreementID = "agreement-" + resp.ID
 		err = createAgreement(
 			ctx,
 			tx,
@@ -286,6 +303,41 @@ func createAgreement(
 		return domain.ErrInvalidTransition
 	}
 
+	if err := checkSlots(ctx, tx, offer.AuthorID, resp.UserID, authorSlot, learnerSlot); err != nil {
+		return err
+	}
+	agreementID := resp.AgreementID
+	err := tx.QueryRowContext(ctx, `
+        INSERT INTO agreements
+            (id, initiator_id, partner_id, status, revision)
+        VALUES ($1, $2, $3, 'active', 1)
+         ON CONFLICT (id) DO NOTHING
+        RETURNING id
+    `, agreementID, offer.AuthorID, resp.UserID).Scan(&agreementID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ErrInvalidTransition
+	}
+
+	if err != nil {
+		return storageError(err)
+	}
+	_, err = tx.ExecContext(ctx, `
+        INSERT INTO reservations (slot_id, agreement_id, participant_id)
+        VALUES ($1, $3, $4), ($2, $3, $5)
+    `, authorSlot, learnerSlot, agreementID, offer.AuthorID, resp.UserID)
+	if err != nil {
+		return storageError(err)
+	}
+	_, err = tx.ExecContext(ctx, `
+        UPDATE responses SET status = 'accepted', agreement_id = $1 WHERE id = $2
+    `, agreementID, resp.ID)
+	if err != nil {
+		return storageError(err)
+	}
+	return nil
+}
+
+func checkSlots(ctx context.Context, tx *sql.Tx, author, learner, authorSlot, learnerSlot string) error {
 	first, second := authorSlot, learnerSlot
 
 	if first > second {
@@ -311,8 +363,8 @@ func createAgreement(
 		owners[slot] = owner
 	}
 
-	if owners[authorSlot] != offer.AuthorID ||
-		owners[learnerSlot] != resp.UserID {
+	if owners[authorSlot] != author ||
+		owners[learnerSlot] != learner {
 		return domain.ErrInvalidTransition
 	}
 
@@ -334,42 +386,6 @@ func createAgreement(
 		return domain.ErrInvalidTransition
 	}
 
-	agreementID := "agreement-" + resp.ID
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO agreements
-		    (id, initiator_id, partner_id, status, revision)
-		VALUES ($1, $2, $3, 'active', 1)
-	`, agreementID, offer.AuthorID, resp.UserID)
-
-	if err != nil {
-		return storageError(err)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO reservations
-		    (slot_id, agreement_id, participant_id)
-		VALUES
-		    ($1, $3, $4),
-		    ($2, $3, $5)
-	`, authorSlot, learnerSlot, agreementID,
-		offer.AuthorID, resp.UserID)
-
-	if err != nil {
-		return storageError(err)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-		UPDATE responses
-		SET status = 'accepted',
-		    agreement_id = $1
-		WHERE id = $2
-	`, agreementID, resp.ID)
-
-	if err != nil {
-		return storageError(err)
-	}
-
 	return nil
 }
 
@@ -388,7 +404,7 @@ func (s *PostgresAgreementStore) UpdateOffer(
 
 	offer, err := scanOffer(tx.QueryRowContext(ctx, `
 		SELECT id, author_id, skill_name, skill_level,
-		       wants_in_return, format, status
+		       wants_in_return, format, status, version
 		FROM offers
 		WHERE id = $1
 		FOR UPDATE
@@ -422,6 +438,7 @@ func (s *PostgresAgreementStore) UpdateOffer(
 		return domain.Offer{}, storageError(err)
 	}
 
+	offer.Version++
 	offer.Status = next
 
 	return offer, nil

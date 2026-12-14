@@ -1,0 +1,276 @@
+//go:build integration
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"skillswap/internal/directory"
+	"skillswap/internal/httpapi"
+	"skillswap/internal/httpapp"
+	"skillswap/internal/storage"
+)
+
+type scenario struct {
+	db      *sql.DB
+	handler http.Handler
+}
+
+func newScenario(t *testing.T) scenario {
+	t.Helper()
+	dsn := os.Getenv("SKILLSWAP_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("set SKILLSWAP_TEST_DATABASE_URL")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { admin.Close() })
+	var schema string
+	if err := admin.QueryRow("SELECT 'mvp_' || replace(gen_random_uuid()::text,'-','')").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg = cfg.Copy()
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { db.Close() })
+	root := filepath.Join("..", "..", "migrations")
+	files, err := filepath.Glob(filepath.Join(root, "[0-9]*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"demo", "engagements", "profiles", "mvp"} {
+		files = append(files, filepath.Join(root, "fixtures", name+".sql"))
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(string(data)); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+
+	upstream := httptest.NewServer(directory.NewHandler(db))
+	t.Cleanup(upstream.Close)
+	config, err := httpapp.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.UpstreamURL = upstream.URL
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := storage.NewPostgresAgreementStore(db)
+	server, err := httpapp.NewServer(config, logger, func(mux *http.ServeMux, deps httpapp.Dependencies) {
+		registerOffers(mux, deps)
+		registerEngagements(mux, deps, logger)
+		registerAgreements(mux, db, config, logger)
+		httpapi.RegisterPublication(mux, store, httpapp.ActorID)
+	}, httpapp.Stores{Agreements: store, Profiles: storage.NewPostgresProfileStore(db)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return scenario{db, server.Handler}
+}
+
+const (
+	offers          = "/v1/offers"
+	responses       = offers + "/mvp/responses"
+	acceptance      = "/v1/engagements/reply/acceptance"
+	publicationBody = `{"id":"mvp","skill":"go","format":"online","level":"advanced"}`
+	replyBody       = `{"id":"reply","offer_version":1,"author_slot_id":"mvp-author","learner_slot_id":"mvp-learner"}`
+)
+
+func (s scenario) call(user, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("X-Demo-User", user)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.handler.ServeHTTP(w, r)
+	return w
+}
+func (s scenario) expect(t *testing.T, user, method, path, body string, status int) map[string]any {
+	t.Helper()
+	w := s.call(user, method, path, body)
+	if w.Code != status {
+		t.Fatalf("%s %s as %s: got %d %s, want %d", method, path, user, w.Code, w.Body, status)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+func (s scenario) exec(t *testing.T, q string) {
+	t.Helper()
+	if _, err := s.db.Exec(q); err != nil {
+		t.Fatal(err)
+	}
+}
+func (s scenario) checkState(t *testing.T, accepted, pending, reserved int) {
+	t.Helper()
+	var a, p, r, g int
+	err := s.db.QueryRow(`SELECT
+ (SELECT count(*) FROM responses WHERE offer_id='mvp' AND status='accepted'),
+ (SELECT count(*) FROM responses WHERE offer_id='mvp' AND status='pending' AND agreement_id IS NULL),
+ (SELECT count(*) FROM reservations WHERE slot_id LIKE 'mvp-%'),
+ (SELECT count(*) FROM agreements WHERE id LIKE 'agreement-reply%')`).Scan(&a, &p, &r, &g)
+	if err != nil || a != accepted || p != pending || r != reserved || g != accepted {
+		t.Fatalf("accepted=%d pending=%d reservations=%d agreements=%d err=%v", a, p, r, g, err)
+	}
+}
+
+func TestPublicationToAgreement(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, `{"id":"mvp","author_id":"mentor","skill":"go","format":"online"}`, 400)
+	s.expect(t, "unknown", "POST", offers, publicationBody, 404)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.expect(t, "author", "POST", offers, publicationBody, 200)
+	s.expect(t, "mentor", "POST", offers, publicationBody, 409)
+	s.expect(t, "author", "POST", offers, strings.Replace(publicationBody, "go", "sql", 1), 409)
+	list := s.expect(t, "learner", "GET", offers+"?skill=go", "", 200)
+	found := false
+	for _, item := range list["items"].([]any) {
+		o := item.(map[string]any)
+		if o["id"] == "mvp" && o["version"] == float64(1) && o["author_id"] == "author" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing offer: %v", list)
+	}
+	s.expect(t, "author", "POST", responses, replyBody, 403)
+	s.expect(t, "mentor", "POST", responses, replyBody, 409)
+	s.expect(t, "learner", "POST", responses, replyBody, 201)
+	s.expect(t, "learner", "POST", responses, replyBody, 200)
+	s.expect(t, "learner", "POST", responses, strings.Replace(replyBody, "reply", "duplicate", 1), 409)
+	s.expect(t, "learner", "PUT", acceptance, "", 403)
+	s.expect(t, "mentor", "GET", "/v1/engagements/reply", "", 403)
+	s.checkState(t, 0, 1, 0)
+	result := s.expect(t, "author", "PUT", acceptance, "", 200)
+	if result["changed"] != true || result["agreement_id"] != "agreement-reply" {
+		t.Fatal(result)
+	}
+	again := s.expect(t, "author", "PUT", acceptance, "", 200)
+	if again["changed"] != false || again["agreement_id"] != result["agreement_id"] {
+		t.Fatal(again)
+	}
+	s.expect(t, "learner", "POST", responses, replyBody, 200)
+	path := "/v1/agreements/" + result["agreement_id"].(string)
+	s.expect(t, "mentor", "GET", path, "", 403)
+	for _, user := range []string{"learner", "author"} {
+		a := s.expect(t, user, "GET", path, "", 200)
+		if a["status"] != "active" || a["initiator_slot_id"] != "mvp-author" || a["partner_slot_id"] != "mvp-learner" {
+			t.Fatal(a)
+		}
+	}
+	s.checkState(t, 1, 0, 2)
+}
+
+func TestStaleRecommendation(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.exec(t, "UPDATE offers SET status='paused' WHERE id='mvp'")
+	s.expect(t, "learner", "POST", responses, strings.Replace(replyBody, "1", "2", 1), 409)
+	s.exec(t, "UPDATE offers SET status='active' WHERE id='mvp'")
+	stale := s.expect(t, "learner", "POST", responses, replyBody, 409)
+	if stale["code"] != "stale_offer" {
+		t.Fatal(stale)
+	}
+	s.checkState(t, 0, 0, 0)
+	s.expect(t, "learner", "POST", responses, strings.Replace(replyBody, "1", "3", 1), 201)
+	s.exec(t, "UPDATE offers SET description='changed' WHERE id='mvp'")
+	s.expect(t, "author", "PUT", acceptance, "", 409)
+	s.checkState(t, 0, 1, 0)
+}
+
+func TestAcceptanceRollback(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.expect(t, "learner", "POST", responses, replyBody, 201)
+	// Fail the last SQL statement, after both reservations have been inserted.
+	s.exec(t, `ALTER TABLE responses ADD CONSTRAINT fail_accept CHECK (id <> 'reply' OR status <> 'accepted')`)
+	s.expect(t, "author", "PUT", acceptance, "", 500)
+	s.checkState(t, 0, 1, 0)
+	s.exec(t, "ALTER TABLE responses DROP CONSTRAINT fail_accept")
+	s.expect(t, "author", "PUT", acceptance, "", 200)
+	s.checkState(t, 1, 0, 2)
+}
+
+func TestConcurrentAcceptanceSharedSlot(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.expect(t, "learner", "POST", responses, replyBody, 201)
+	second := strings.NewReplacer("reply", "reply2", "mvp-learner", "mvp-mentor").Replace(replyBody)
+	s.expect(t, "mentor", "POST", responses, second, 201)
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	for _, path := range []string{acceptance, "/v1/engagements/reply2/acceptance"} {
+		go func() { <-start; results <- s.call("author", "PUT", path, "").Code }()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if !(a == 200 && b == 409 || a == 409 && b == 200) {
+		t.Fatalf("statuses %d %d", a, b)
+	}
+	s.checkState(t, 1, 1, 2)
+}
+
+func TestConcurrentRetries(t *testing.T) {
+	s := newScenario(t)
+	for _, step := range []struct{ user, method, path, body string }{
+		{"author", "POST", offers, publicationBody},
+		{"learner", "POST", responses, replyBody},
+		{"author", "PUT", acceptance, ""},
+	} {
+		const requests = 8
+		start := make(chan struct{})
+		results := make(chan *httptest.ResponseRecorder, requests)
+		for range requests {
+			go func() { <-start; results <- s.call(step.user, step.method, step.path, step.body) }()
+		}
+		close(start)
+		changes := 0
+		for range requests {
+			w := <-results
+			if w.Code != 200 && w.Code != 201 {
+				t.Fatalf("%s: %d %s", step.path, w.Code, w.Body)
+			}
+			var result struct {
+				Changed bool `json:"changed"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Changed || w.Code == 201 {
+				changes++
+			}
+		}
+		if changes != 1 {
+			t.Fatalf("%s: %d changes", step.path, changes)
+		}
+	}
+	s.checkState(t, 1, 0, 2)
+}

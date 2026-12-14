@@ -37,6 +37,7 @@ const (
 )
 
 type Offer struct {
+	Version       int64
 	ID            string
 	AuthorID      string
 	Skill         Skill
@@ -54,8 +55,18 @@ const (
 )
 
 type Response struct {
-	ID      string
-	OfferID string
-	UserID  string
-	Status  ResponseStatus
+	AgreementID string
+	ID          string
+	OfferID     string
+	UserID      string
+	Status      ResponseStatus
+}
+
+type ResponseCommand struct {
+	ID           string `json:"id"`
+	UserID       string `json:"-"`
+	OfferID      string `json:"-"`
+	OfferVersion int64  `json:"offer_version"`
+	AuthorSlot   string `json:"author_slot_id"`
+	LearnerSlot  string `json:"learner_slot_id"`
 }

@@ -48,7 +48,7 @@ func (e *Engagements) Accept(ctx context.Context, actorID, responseID string) (E
 	if err := ctx.Err(); err != nil {
 		return Engagement{}, false, err
 	}
-	current, err := e.load(responseID)
+	current, err := e.load(ctx, responseID)
 	if err != nil {
 		return Engagement{}, false, err
 	}
@@ -85,7 +85,7 @@ func (e *Engagements) Get(ctx context.Context, actorID, responseID string) (Enga
 	if err := ctx.Err(); err != nil {
 		return Engagement{}, err
 	}
-	current, err := e.load(responseID)
+	current, err := e.load(ctx, responseID)
 	if err != nil {
 		return Engagement{}, err
 	}
@@ -95,12 +95,20 @@ func (e *Engagements) Get(ctx context.Context, actorID, responseID string) (Enga
 	return current, nil
 }
 
-func (e *Engagements) load(responseID string) (Engagement, error) {
-	resp, err := e.reader.GetResponse(responseID)
+func (e *Engagements) load(ctx context.Context, responseID string) (Engagement, error) {
+	readResponse, readOffer := e.reader.GetResponse, e.reader.GetOffer
+	if reader, ok := e.reader.(interface {
+		GetResponseContext(context.Context, string) (domain.Response, error)
+		GetOfferContext(context.Context, string) (domain.Offer, error)
+	}); ok {
+		readResponse = func(id string) (domain.Response, error) { return reader.GetResponseContext(ctx, id) }
+		readOffer = func(id string) (domain.Offer, error) { return reader.GetOfferContext(ctx, id) }
+	}
+	resp, err := readResponse(responseID)
 	if err != nil {
 		return Engagement{}, fmt.Errorf("get response %s: %w", responseID, err)
 	}
-	offer, err := e.reader.GetOffer(resp.OfferID)
+	offer, err := readOffer(resp.OfferID)
 	if err != nil {
 		return Engagement{}, fmt.Errorf("get offer %s: %w", resp.OfferID, err)
 	}
