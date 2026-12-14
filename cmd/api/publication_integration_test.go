@@ -142,6 +142,31 @@ func (s scenario) checkState(t *testing.T, accepted, pending, reserved int) {
 	}
 }
 
+func TestRecommendationCandidateVersion(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.exec(t, "UPDATE offers SET description = 'updated' WHERE id = 'mvp'")
+
+	source := storage.NewPostgresRecommendationSource(s.db)
+	user, err := source.GetUser(t.Context(), "learner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := source.GetCandidates(t.Context(), user, "go", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offer := range candidates {
+		if offer.ID == "mvp" {
+			if offer.Version != 2 {
+				t.Fatalf("candidate version = %d, want 2", offer.Version)
+			}
+			return
+		}
+	}
+	t.Fatal("published offer missing from recommendations")
+}
+
 func TestPublicationToAgreement(t *testing.T) {
 	s := newScenario(t)
 	s.expect(t, "author", "POST", offers, `{"id":"mvp","author_id":"mentor","skill":"go","format":"online"}`, 400)
