@@ -207,3 +207,14 @@ curl -i -X PUT -H 'X-Demo-User: learner' \
 Повтор не удаляет уже переиспользованные другим объектом слоты.
 
 Первичный ключ резерва запрещает двойное занятие слота, FK проверяет владельца и существование связей, UNIQUE даёт максимум один резерв на участника договорённости. CHECK ограничивает состояния, ревизию и допустимый результат. Наличие ровно двух соответствующих резервов у активной договорённости и отсутствие резервов после завершения обеспечивает протокол записи под блокировкой договорённости.
+
+## ЛР5–6. Ранжирование рекомендаций по gRPC (`ranking.v1.RankingService`)
+
+Контракт описан в [proto/ranking/v1/ranking.proto](proto/ranking/v1/ranking.proto).
+
+- `Rank(RankRequest) returns (RankResponse)` принимает уникальный список кандидатов (`id`, `skill_level`, `mutual_skills`, `exact_format`, опциональный `reputation`) и возвращает `ranked_ids` — точную перестановку входных `id`.
+- Повторяющийся или пустой `id` в запросе отклоняется со статусом `INVALID_ARGUMENT`.
+- Клиент (`internal/recommendation.GRPCRanker`) переиспользует один `*grpc.ClientConn`, ставит RPC-таймаут (`SKILLSWAP_RANKING_TIMEOUT`) не больше бюджета входного контекста и передаёт `x-request-id` в metadata.
+- Если входной контекст отменён (`context.Canceled` / `context.DeadlineExceeded`), fallback не вызывается: запрос завершается с `503 request_canceled` или `504 request_timeout`.
+- Если сам `ranking` недоступен, превысил RPC-таймаут или вернул некорректную перестановку (неизвестный, дублирующийся, пропущенный или лишний ID), политика SkillSwap (`SKILLSWAP_RANKING_FALLBACK=true`) возвращает детерминированный `LocalRanker` порядок с `fallback: true`; при `SKILLSWAP_RANKING_FALLBACK=false` возвращаются `502 invalid_ranking` или `503 ranking_unavailable`.
+- Исходы `partial: true, fallback: false` (удалённый ranking выполнен при неполных признаках) и `partial: false, fallback: true` (признаки полные, использован локальный fallback) различимы в JSON-ответе `GET /v1/recommendations`.

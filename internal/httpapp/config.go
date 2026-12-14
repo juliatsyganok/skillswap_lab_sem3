@@ -11,28 +11,44 @@ import (
 )
 
 type RecommendationSettings struct {
-	MaxActive int
-	MaxQueue  int
-	Workers   int
-	BatchSize int
-	Window    int
+	MaxActive       int
+	MaxQueue        int
+	Workers         int
+	BatchSize       int
+	Window          int
+	RankingAddr     string
+	RankingTimeout  time.Duration
+	RankingFallback bool
 }
 
 func defaultRecommendationSettings() RecommendationSettings {
 	return RecommendationSettings{
-		MaxActive: 16,
-		MaxQueue:  32,
-		Workers:   4,
-		BatchSize: 10,
-		Window:    100,
+		MaxActive:       16,
+		MaxQueue:        32,
+		Workers:         4,
+		BatchSize:       10,
+		Window:          100,
+		RankingAddr:     "127.0.0.1:9090",
+		RankingTimeout:  500 * time.Millisecond,
+		RankingFallback: true,
 	}
 }
 
 func (c Config) RecommendationSettings() RecommendationSettings {
+	def := defaultRecommendationSettings()
 	if c.Recommendations == (RecommendationSettings{}) {
-		return defaultRecommendationSettings()
+		return def
 	}
-	return c.Recommendations
+
+	s := c.Recommendations
+	if s.RankingAddr == "" {
+		s.RankingAddr = def.RankingAddr
+	}
+	if s.RankingTimeout <= 0 {
+		s.RankingTimeout = def.RankingTimeout
+	}
+
+	return s
 }
 
 type Config struct {
@@ -163,6 +179,29 @@ func LoadConfig() (Config, error) {
 		}
 
 		*setting.target = value
+	}
+
+	cfg.Recommendations.RankingAddr = env("RANKING_ADDR", cfg.Recommendations.RankingAddr)
+	rankHost, rankPort, err := net.SplitHostPort(cfg.Recommendations.RankingAddr)
+	if err != nil || rankHost == "" || strings.ContainsAny(rankHost, "/ \t\r\n") {
+		return Config{}, fmt.Errorf("SKILLSWAP_RANKING_ADDR must be a host:port address")
+	}
+	if !validPort(rankPort) {
+		return Config{}, fmt.Errorf("SKILLSWAP_RANKING_ADDR port must be between 1 and 65535")
+	}
+
+	cfg.Recommendations.RankingTimeout, err = time.ParseDuration(
+		env("RANKING_TIMEOUT", cfg.Recommendations.RankingTimeout.String()),
+	)
+	if err != nil || cfg.Recommendations.RankingTimeout <= 0 {
+		return Config{}, fmt.Errorf("SKILLSWAP_RANKING_TIMEOUT must be a positive duration")
+	}
+
+	cfg.Recommendations.RankingFallback, err = strconv.ParseBool(
+		env("RANKING_FALLBACK", strconv.FormatBool(cfg.Recommendations.RankingFallback)),
+	)
+	if err != nil {
+		return Config{}, fmt.Errorf("SKILLSWAP_RANKING_FALLBACK must be a boolean")
 	}
 
 	return cfg, nil
