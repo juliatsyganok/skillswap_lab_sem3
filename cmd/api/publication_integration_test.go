@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"skillswap/internal/directory"
 	"skillswap/internal/httpapi"
 	"skillswap/internal/httpapp"
+	"skillswap/internal/offeredit"
 	"skillswap/internal/storage"
 )
 
@@ -88,6 +90,13 @@ func newScenario(t *testing.T) scenario {
 		registerEngagements(mux, deps, logger)
 		registerAgreements(mux, db, config, logger)
 		httpapi.RegisterPublication(mux, store, httpapp.ActorID)
+		(&httpapi.OfferEditHandler{
+			Service: offeredit.NewService(&offeredit.PostgresRepository{DB: db}),
+			Actor: func(ctx context.Context) (string, bool) {
+				id := httpapp.ActorID(ctx)
+				return id, id != ""
+			},
+		}).Register(mux)
 	}, httpapp.Stores{Agreements: store, Profiles: storage.NewPostgresProfileStore(db)})
 	if err != nil {
 		t.Fatal(err)
@@ -298,4 +307,14 @@ func TestConcurrentRetries(t *testing.T) {
 		}
 	}
 	s.checkState(t, 1, 0, 2)
+}
+
+func TestPublicationEditInvalidatesResponse(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.expect(t, "learner", "POST", responses, replyBody, 201)
+	s.expect(t, "author", "GET", offers+"/mvp", "", 200)
+	s.expect(t, "author", "PUT", offers+"/mvp", `{"expected_version":1,"description":"Updated lesson"}`, 200)
+	s.expect(t, "author", "PUT", acceptance, "", 409)
+	s.checkState(t, 0, 1, 0)
 }
