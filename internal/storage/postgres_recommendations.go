@@ -51,7 +51,7 @@ func (s *PostgresRecommendationSource) GetCandidates(
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT o.id, o.author_id, o.skill_name,
 		       o.skill_level, o.wants_in_return,
-		       o.format, o.status
+		       o.format, o.status, o.version
 		FROM offers o
 		WHERE o.status = 'active'
 		  AND o.author_id <> $1

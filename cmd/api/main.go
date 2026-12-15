@@ -84,6 +84,7 @@ func run(logger *slog.Logger) error {
 
 			if db != nil {
 				registerAgreements(mux, db, cfg, logger)
+				httpapi.RegisterPublication(mux, storage.NewPostgresAgreementStore(db), httpapp.ActorID)
 				(&httpapi.OfferEditHandler{
 					Service: offeredit.NewService(&offeredit.PostgresRepository{DB: db}),
 					Actor: func(ctx context.Context) (string, bool) {

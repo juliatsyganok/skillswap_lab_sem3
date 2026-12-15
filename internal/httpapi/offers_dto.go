@@ -3,6 +3,7 @@ package httpapi
 import "skillswap/domain"
 
 type OfferDTO struct {
+	Version  int64  `json:"version,omitempty"`
 	ID       string `json:"id"`
 	AuthorID string `json:"author_id"`
 	Skill    string `json:"skill"`
@@ -24,6 +25,7 @@ type ErrorResponse struct {
 
 func ToOfferDTO(offer domain.Offer) OfferDTO {
 	return OfferDTO{
+		Version:  offer.Version,
 		ID:       offer.ID,
 		AuthorID: offer.AuthorID,
 		Skill:    offer.Skill.Name,

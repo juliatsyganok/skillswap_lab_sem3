@@ -284,13 +284,32 @@ psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_completion.s
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_engagements.sql
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_profiles.sql
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_offer_version.sql
+psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_response_version.sql
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/demo.sql
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/engagements.sql
 psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/profiles.sql
+psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/mvp.sql
 go run ./cmd/api
 ```
 
-Миграции применяются один раз по порядку к пустой БД. Для существующей БД примените только ещё не выполненные миграции по порядку. Если уже применены `001` и `002`, выполните `003`, `004` и `005`; демонстрационные фикстуры загружайте только при отсутствии соответствующих данных. Для сброса создайте новую пустую демо-БД и повторите команды с новым URL. Демо-учётные данные предназначены только для локального запуска. Без URL маршруты ЛР4 не регистрируются. Для проверки маршрутов engagements дополнительно запустите `go run ./cmd/directory` в отдельном терминале.
+Миграции применяются один раз по порядку к пустой БД. Для существующей БД примените только ещё не выполненные миграции по порядку. Если уже применены `001` и `002`, выполните миграции с `003` по `006`. Демонстрационные фикстуры загружайте только при отсутствии соответствующих данных. Для сброса создайте новую пустую демо-БД и повторите команды с новым URL. Демо-учётные данные предназначены только для локального запуска. Без URL маршруты ЛР4 не регистрируются. Для проверки маршрутов engagements дополнительно запустите `go run ./cmd/directory` в отдельном терминале.
+
+### MVP. От публикации до договорённости
+
+Запустите `go run ./cmd/directory` в отдельном терминале с тем же `SKILLSWAP_DATABASE_URL`, что и у API. Без этой переменной справочник знает только пять демо-предложений. Для локального сценария нужны миграции и фикстуры выше. Миграция 005 совпадает с версией из ЛР4, повторно её выполнять не нужно. Перед 006 проверьте, что в существующей базе нет нескольких откликов одного пользователя на одно предложение.
+
+В новом терминале выполните команды по порядку. В примере предложение создаётся с версией 1. В клиенте берите актуальную версию из выдачи и идентификатор договорённости из ответа на подтверждение.
+
+```bash
+url=http://127.0.0.1:8080/v1
+curl -fsS -H 'X-Demo-User: author' -H 'Content-Type: application/json' -d '{"id":"mvp","skill":"go","format":"online","level":"advanced"}' "$url/offers"
+curl -fsS -H 'X-Demo-User: learner' "$url/offers?skill=go"
+curl -fsS -H 'X-Demo-User: learner' -H 'Content-Type: application/json' -d '{"id":"reply","offer_version":1,"author_slot_id":"mvp-author","learner_slot_id":"mvp-learner"}' "$url/offers/mvp/responses"
+curl -fsS -X PUT -H 'X-Demo-User: author' "$url/engagements/reply/acceptance"
+curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
+```
+
+Итогом будет активная договорённость с двумя забронированными слотами. Повтор подтверждения вернёт `changed=false`. Для проверки отката, конкуренции и прав запустите `go test -race -tags=integration -count=1 ./cmd/api` с переменной `SKILLSWAP_TEST_DATABASE_URL`, указывающей на тестовую PostgreSQL. Каждый тест создаёт и удаляет свою схему.
 
 ### Локальная конфигурация
 
@@ -400,7 +419,7 @@ GitHub Actions (`.github/workflows/ci.yml`) запускает проверки 
 
 ## Ограничения
 
-- В режиме PostgreSQL используется общая БД; исходные демонстрационные договорённости, предложения, отклики и профили загружаются фикстурами. HTTP-команды создания предложений и откликов пока не описаны в API.
+- В режиме PostgreSQL используется общая БД; исходные демонстрационные договорённости, предложения, отклики и профили загружаются фикстурами. Создание предложений и откликов доступно через HTTP API в режиме PostgreSQL.
 - X-Demo-User не является защищённой аутентификацией.
 - Редактор предложения меняет только описание. Навык, формат, стороны и условия переноса этим маршрутом не редактируются. Договорённости не читают описание предложения при выдаче своего состояния.
 - Перенос не поддерживает частичное совпадение старых и новых слотов; предложения переноса и согласия создаются фикстурами, отдельные HTTP-команды их создания не входят в описанный API.

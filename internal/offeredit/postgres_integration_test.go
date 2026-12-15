@@ -71,7 +71,7 @@ func editDB(t *testing.T) (*sql.DB, string) {
 	}
 	db.SetMaxOpenConns(8)
 	t.Cleanup(func() { db.Close() })
-	for _, name := range []string{"001_agreements.sql", "002_completion.sql", "003_engagements.sql", "004_profiles.sql", "005_offer_version.sql", "fixtures/demo.sql", "fixtures/engagements.sql", "fixtures/profiles.sql"} {
+	for _, name := range []string{"001_agreements.sql", "002_completion.sql", "003_engagements.sql", "004_profiles.sql", "005_offer_version.sql", "006_response_version.sql", "fixtures/demo.sql", "fixtures/engagements.sql", "fixtures/profiles.sql"} {
 		body, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
