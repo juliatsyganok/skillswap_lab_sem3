@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package ranking.v1;
+
+option go_package = "skillswap/internal/rankingpb;rankingpb";
+
+// RankingService scores and orders eligible recommendation candidates for SkillSwap.
+service RankingService {
+  // Rank returns an exact permutation of the input candidate IDs ordered by relevance.
+  rpc Rank(RankRequest) returns (RankResponse);
+}
+
+message Candidate {
+  string id = 1;
+  int32 skill_level = 2;
+  int32 mutual_skills = 3;
+  bool exact_format = 4;
+  optional int32 reputation = 5;
+}
+
+message RankRequest {
+  repeated Candidate candidates = 1;
+}
+
+message RankResponse {
+  repeated string ranked_ids = 1;
+}
