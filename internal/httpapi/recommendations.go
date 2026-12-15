@@ -98,6 +98,9 @@ func (h *RecommendationsHandler) GetRecommendations(
 		case errors.Is(err, recommendation.ErrInvalidRanking):
 			writeError(w, 502, "invalid_ranking", "Некорректный ответ ranking")
 
+		case errors.Is(err, recommendation.ErrRankingUnavailable):
+			writeError(w, 503, "ranking_unavailable", "Сервис ранжирования недоступен")
+
 		default:
 			writeError(w, 500, "internal_error", "Ошибка получения рекомендаций")
 		}

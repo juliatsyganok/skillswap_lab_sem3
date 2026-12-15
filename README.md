@@ -326,6 +326,9 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 | `SKILLSWAP_MAX_HEADER_BYTES` | `16384` | Лимит входящих заголовков в байтах |
 | `SKILLSWAP_IDLE_TIMEOUT` | `30s` | Предел простоя keep-alive соединения |
 | `SKILLSWAP_SHUTDOWN_TIMEOUT` | `5s` | Время ожидания активных запросов при остановке |
+| `SKILLSWAP_RANKING_ADDR` | `127.0.0.1:9090` | Адрес gRPC-сервиса ранжирования |
+| `SKILLSWAP_RANKING_TIMEOUT` | `500ms` | Таймаут gRPC-вызова в пределах `SKILLSWAP_COMMAND_TIMEOUT` |
+| `SKILLSWAP_RANKING_FALLBACK` | `true` | Разрешить локальный fallback при недоступности или некорректном ответе ranking |
 
 `SIGINT` или `SIGTERM` закрывает listener и запускает ожидание активных
 запросов. По истечении срока процесс закрывает оставшиеся соединения,
@@ -349,9 +352,10 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 | GET /healthz | — | 200, X-Request-ID |
 | PUT /v1/engagements/{id}/acceptance | без тела и query | Состояние отклика, changed |
 | GET /v1/engagements/{id} | без тела и query | Состояние отклика |
-| GET /v1/offers | skill, limit (1–50, default 20), offset (>=0, default 0) | items, limit, offset |
-| GET /v1/offers/{id} | Владелец, без тела и query | Предложение, description, version |
-| PUT /v1/offers/{id} | expected_version, description | Сохранённое описание и новая version |
+| `GET /v1/offers` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset` |
+| `GET /v1/offers/{id}` | Владелец, без тела и query | Предложение, description, version |
+| `PUT /v1/offers/{id}` | expected_version, description | Сохранённое описание и новая version |
+| `GET /v1/recommendations` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset`, `partial`, `fallback` |
 | POST /v1/agreements/{id}/transfers | command_id, proposal_id, expected_revision | agreement_id, status, revision, initiator_slot_id, partner_slot_id, command_id |
 | GET /v1/agreements/{id} | ID | Текущее состояние, completion при наличии |
 | GET /v1/transfer-commands/{command_id} | ID команды | Сохранённый результат |
@@ -401,6 +405,45 @@ psql "$SKILLSWAP_DATABASE_URL" -c "SELECT * FROM reservations WHERE agreement_id
 ```
 
 Ожидаются active, revision 2 и резервы slot-3/slot-4. Для отдельных сценариев на свежих фикстурах: `bash requests/engagements.sh`, `bash requests/directory.sh`, `bash requests/completion.sh`, `bash requests/cancellation.sh`. Сценарий `directory.sh` требует запущенные `cmd/api` и `cmd/directory`; последние два проверяют HTTP и БД, перед каждым восстановите чистую фикстуру.
+
+## ЛР5–6. Микросервис ранжирования (gRPC, Участник 3)
+
+Отдельный процесс `cmd/ranking` реализует gRPC-контракт [proto/ranking/v1/ranking.proto](proto/ranking/v1/ranking.proto) (`internal/rankingpb`, сервис `ranking.v1.RankingService/Rank`) и стандартный gRPC healthcheck (`grpc.health.v1.Health`). Backend создаёт один переиспользуемый `*grpc.ClientConn` при старте и закрывает его после завершения активных HTTP-обработчиков.
+
+### Запуск сервиса ранжирования
+
+```bash
+go run ./cmd/ranking
+```
+
+Переменные `cmd/ranking`: `SKILLSWAP_RANKING_ADDR` (по умолчанию `127.0.0.1:9090`), `SKILLSWAP_RANKING_SHUTDOWN_TIMEOUT` (по умолчанию `5s`). Повторная генерация gRPC-кода (при установленных `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`):
+
+```bash
+protoc --proto_path=proto/ranking/v1 \
+  --go_out=internal/rankingpb --go_opt=paths=source_relative \
+  --go-grpc_out=internal/rankingpb --go-grpc_opt=paths=source_relative \
+  proto/ranking/v1/ranking.proto
+```
+
+### Правило ранжирования и пример изменения порядка
+
+`internal/ranking.Score` вычисляет балл кандидата по признакам, переданным в `RankRequest`:
+
+- `mutual_skills * 20` — взаимное совпадение навыков (основной фактор обмена);
+- `skill_level * 10` — уровень предлагаемого навыка (`1` beginner, `2` intermediate, `3` advanced);
+- `exact_format ? +8 : 0` — точное совпадение предпочтительного формата;
+- `reputation != nil ? (*reputation * 5 + 2) : 0` — наличие и величина репутации автора; при отсутствии репутации (`nil`) кандидат остаётся в выдаче с `0` за репутацию;
+- при равенстве баллов порядок детерминированно разрешается по `id` по возрастанию.
+
+Пример смены порядка: кандидаты `offer-11` (`skill_level=3, mutual=1, exact=true, reputation=4`, балл `80`), `offer-12` (`skill_level=2, mutual=2, exact=true, reputation=3`, балл `85`) и `offer-13` (`skill_level=1, mutual=1, exact=false, reputation=nil`, балл `30`) вместо порядка ID `11, 12, 13` ранжируются в `offer-12, offer-11, offer-13` (а в `LocalRanker` при недоступном сервисе `offer-11` с более высоким `skill_level` оказывается выше `offer-12`).
+
+### Проверка ответа, таймауты, отмена и fallback
+
+- `GRPCRanker` ограничивает каждый RPC таймаутом `SKILLSWAP_RANKING_TIMEOUT` внутри родительского контекста запроса и передаёт `x-request-id` в gRPC metadata.
+- Успешный RPC проверяется на точную перестановку всех переданных ID (отклоняются неизвестные, дублирующиеся, пропущенные и лишние ID).
+- При недоступности `ranking`, истечении RPC-таймаута или повреждённой перестановке при включённом `SKILLSWAP_RANKING_FALLBACK=true` срабатывает детерминированный `LocalRanker` и выставляется `fallback: true`; при `SKILLSWAP_RANKING_FALLBACK=false` возвращается `502 invalid_ranking` или `503 ranking_unavailable`.
+- Отмена входного HTTP-запроса или исчерпание общего бюджета `SKILLSWAP_COMMAND_TIMEOUT` прекращает RPC без подмены ответа fallback-ом (`503 request_canceled` / `504 request_timeout`).
+- Сквозная проверка запуска `cmd/ranking` + `cmd/api` с падением и восстановлением `ranking`: `bash requests/ranking.sh`.
 
 ## Тестирование и CI
 
