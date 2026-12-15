@@ -51,6 +51,19 @@ ranking_is() {
   jq -e --argjson expected "$expected" '.fallback == $expected and (.items | length > 0)' <<<"$data" >/dev/null
 }
 
+directory_probe() {
+  local expected=$1 route=$2 response
+  response=$("${compose[@]}" exec -T directory wget -S -O - "http://127.0.0.1:8081$route" 2>&1) || true
+  if [[ $response != *"HTTP/1.1 $expected "* ]]; then
+    printf 'Directory %s expected %s, got %s\n' "$route" "$expected" "$response" >&2
+    return 1
+  fi
+}
+
+database_command() {
+  "${compose[@]}" exec -T postgres psql -U skillswap -d skillswap -v ON_ERROR_STOP=1 -c "$1"
+}
+
 check_agreement() {
   request 200 GET learner "/v1/agreements/$agreement" |
     jq -e '.status == "active" and .revision == 1 and
@@ -60,8 +73,22 @@ check_agreement() {
   request 403 GET mentor "/v1/agreements/$agreement" >/dev/null
 }
 
-echo 'Starting the isolated MVP stack'
-"${compose[@]}" up -d --build --wait --wait-timeout 120
+echo 'Checking that a failed migration blocks startup'
+"${compose[@]}" build
+"${compose[@]}" up -d --wait --wait-timeout 120 postgres
+database_command 'CREATE TABLE offers (id text)'
+if "${compose[@]}" up -d --wait --wait-timeout 120; then
+  echo 'Expected startup to fail with a conflicting migration' >&2
+  exit 1
+fi
+migrate_container=$("${compose[@]}" ps -a -q migrate)
+[[ $(docker inspect --format '{{.State.ExitCode}}' "$migrate_container") == 1 ]]
+running_dependents=$("${compose[@]}" ps -q --status running api directory)
+[[ -z $running_dependents ]]
+database_command 'DROP TABLE offers'
+
+echo 'Starting the isolated MVP stack after resolving the migration conflict'
+"${compose[@]}" up -d --wait --wait-timeout 120
 base="http://$("${compose[@]}" port api 8080)"
 request 200 GET '' /livez >/dev/null
 request 200 GET '' /readyz >/dev/null
@@ -79,6 +106,16 @@ response=$(jq -nc --argjson version "$version" '{
 request 201 POST learner /v1/offers/mvp-accept-offer/responses "$response" |
   jq -e '.status == "pending"' >/dev/null
 request 403 PUT learner /v1/engagements/mvp-accept-response/acceptance >/dev/null
+
+echo 'Checking that a directory outage leaves the response pending'
+"${compose[@]}" stop directory
+request 200 GET '' /readyz >/dev/null
+request 502 PUT author /v1/engagements/mvp-accept-response/acceptance |
+  jq -e '.code == "dependency_failed"' >/dev/null
+request 200 GET learner /v1/engagements/mvp-accept-response |
+  jq -e '.status == "pending" and (.agreement_id == null)' >/dev/null
+"${compose[@]}" start directory
+wait_for directory_probe 200 /readyz
 agreement=$(request 200 PUT author /v1/engagements/mvp-accept-response/acceptance |
   jq -er 'select(.status == "accepted" and .changed == true) | .agreement_id | strings')
 request 200 PUT author /v1/engagements/mvp-accept-response/acceptance |
@@ -98,8 +135,11 @@ api_started=$(docker inspect --format '{{.State.StartedAt}}' "$api_container")
 "${compose[@]}" stop postgres
 request 200 GET '' /livez >/dev/null
 wait_for request 503 GET '' /readyz >/dev/null
+directory_probe 200 /livez
+directory_probe 503 /readyz
 "${compose[@]}" start postgres
 wait_for request 200 GET '' /readyz >/dev/null
+wait_for directory_probe 200 /readyz
 [[ $(docker inspect --format '{{.State.StartedAt}}' "$api_container") == "$api_started" ]]
 check_agreement
 

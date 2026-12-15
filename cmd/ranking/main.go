@@ -112,6 +112,10 @@ func run(logger *slog.Logger) error {
 	healthSrv.SetServingStatus("ranking.v1.RankingService", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(srv, healthSrv)
 
+	return serve(stop, listener, srv, healthSrv, cfg.ShutdownTimeout, logger)
+}
+
+func serve(stop context.Context, listener net.Listener, srv *grpc.Server, healthSrv *health.Server, grace time.Duration, logger *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() {
 		logger.Info("ranking server listening", "addr", listener.Addr().String())
@@ -131,7 +135,7 @@ func run(logger *slog.Logger) error {
 			close(stopped)
 		}()
 
-		timer := time.NewTimer(cfg.ShutdownTimeout)
+		timer := time.NewTimer(grace)
 		defer timer.Stop()
 
 		select {

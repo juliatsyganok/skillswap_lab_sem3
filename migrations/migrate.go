@@ -13,6 +13,8 @@ import (
 //go:embed *.sql fixtures/*.sql
 var files embed.FS
 
+const migrationLockID int64 = 804843042
+
 // Apply serializes migration runners and commits each batch with its ledger.
 // baseline is the number of ordered scripts already applied manually.
 func Apply(ctx context.Context, db *sql.DB, baseline int, seed bool) error {
@@ -34,8 +36,7 @@ func Apply(ctx context.Context, db *sql.DB, baseline int, seed bool) error {
 	}
 	defer tx.Rollback()
 
-	const lockID int64 = 804843042
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", migrationLockID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS skillswap_migrations (
@@ -45,11 +46,17 @@ func Apply(ctx context.Context, db *sql.DB, baseline int, seed bool) error {
 	}
 	if baseline > 0 {
 		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM skillswap_migrations").Scan(&count); err != nil {
+		var hasInitialSchema bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT count(*), to_regclass('agreements') IS NOT NULL FROM skillswap_migrations
+		`).Scan(&count, &hasInitialSchema); err != nil {
 			return err
 		}
 		if count != 0 {
 			return fmt.Errorf("baseline requires an empty migration ledger")
+		}
+		if !hasInitialSchema {
+			return fmt.Errorf("baseline requires an existing agreements table")
 		}
 	}
 

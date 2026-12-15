@@ -300,7 +300,16 @@ Compose ждёт PostgreSQL и запускает одноразовый сер�
 
 ### Сквозная приёмка
 
-Требуются Docker Compose, Bash, curl и jq. Запустите `make accept-mvp` или `bash scripts/accept-mvp.sh`. Сценарий использует отдельный проект Compose и автоматически выданные порты. Он проверяет публикацию, рекомендации, создание отклика, права, повтор подтверждения и чтение договорённости. Затем проверяет fallback и переподключение к ranking, переходы readiness при отказе PostgreSQL, коды штатной остановки и сохранность записи после пересоздания контейнеров. По завершении сценарий удаляет свой проект вместе с его тестовым томом.
+Требуются Docker Compose, Bash, curl и jq. Запустите `make accept-mvp` или `bash scripts/accept-mvp.sh`. Сценарий использует отдельный проект Compose и автоматически выданные порты. Он проверяет следующие сценарии.
+
+- Ошибка миграции блокирует запуск API и справочника. После устранения причины стек стартует.
+- Публикация, рекомендации, отклик, права, повтор подтверждения и чтение договорённости.
+- При недоступном справочнике отклик остаётся pending. После восстановления автор может его подтвердить.
+- При недоступном ranking API использует fallback. После восстановления снова отвечает ranking.
+- При остановке PostgreSQL API и справочник остаются живы, а readiness меняется с 200 на 503 и обратно. API продолжает работать в том же процессе.
+- API, справочник и ranking штатно останавливаются с кодом 0. После пересоздания контейнеров договорённость и брони сохраняются.
+
+По завершении сценарий удаляет свой проект вместе с его тестовым томом. Go-тесты отдельно проверяют дедлайны и отмену проб, ожидание активных HTTP-запросов и RPC при остановке, принудительное завершение по таймауту и закрытие простаивающих HTTP-соединений. Интеграционные тесты мигратора проверяют параллельный запуск, откат схемы и фикстур, обновление старой базы и сохранение пользовательских изменений при повторном запуске.
 
 ### MVP. От публикации до договорённости
 
@@ -361,9 +370,9 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 | GET /readyz | — | 200 при готовности, 503 при недоступности PostgreSQL |
 | PUT /v1/engagements/{id}/acceptance | без тела и query | Состояние отклика, changed |
 | GET /v1/engagements/{id} | без тела и query | Состояние отклика |
-| GET /v1/offers | skill, limit (1–50, default 20), offset (>=0, default 0) | items, limit, offset |
-| GET /v1/offers/{id} | Владелец, без тела и query | Предложение, description, version |
-| PUT /v1/offers/{id} | expected_version, description | Сохранённое описание и новая version |
+| `GET /v1/offers` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset` |
+| `GET /v1/offers/{id}` | Владелец, без тела и query | Предложение, description, version |
+| `PUT /v1/offers/{id}` | expected_version, description | Сохранённое описание и новая version |
 | `GET /v1/recommendations` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset`, `partial`, `fallback` |
 | POST /v1/agreements/{id}/transfers | command_id, proposal_id, expected_revision | agreement_id, status, revision, initiator_slot_id, partner_slot_id, command_id |
 | GET /v1/agreements/{id} | ID | Текущее состояние, completion при наличии |

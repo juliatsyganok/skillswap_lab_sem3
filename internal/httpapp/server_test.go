@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -166,6 +168,54 @@ func TestHealthEndpointsFollowStorageAvailability(t *testing.T) {
 	if rec.Code != http.StatusOK || calls != 2 {
 		t.Errorf("after recovery: status=%d, readiness checks=%d", rec.Code, calls)
 	}
+}
+
+func TestServerShutdownClosesIdleUpstreamConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	idle, closed := make(chan struct{}), make(chan struct{})
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			close(idle)
+		case http.StateClosed:
+			close(closed)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var client *http.Client
+	server, err := NewServer(cfg, slog.New(slog.DiscardHandler), func(_ *http.ServeMux, deps Dependencies) {
+		client = deps.HTTPClient
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	if err := errors.Join(readErr, response.Body.Close()); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, ctx, idle, "idle upstream connection")
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, ctx, closed, "upstream connection close")
 }
 
 func TestLoadConfigRejectsInvalidValues(t *testing.T) {
