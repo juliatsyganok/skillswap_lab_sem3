@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
@@ -28,10 +30,36 @@ type config struct {
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
-	if err := run(logger); err != nil {
+	address := flag.String("healthcheck", "", "check gRPC health at the given address and exit")
+	flag.Parse()
+	var err error
+	if *address != "" {
+		err = checkHealth(*address)
+	} else {
+		err = run(logger)
+	}
+	if err != nil {
 		logger.Error("ranking service failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+func checkHealth(address string) error {
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	response, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	if err != nil {
+		return err
+	}
+	if response.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		return fmt.Errorf("ranking is not serving")
+	}
+	return nil
 }
 
 func loadConfig() (config, error) {
@@ -84,6 +112,10 @@ func run(logger *slog.Logger) error {
 	healthSrv.SetServingStatus("ranking.v1.RankingService", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(srv, healthSrv)
 
+	return serve(stop, listener, srv, healthSrv, cfg.ShutdownTimeout, logger)
+}
+
+func serve(stop context.Context, listener net.Listener, srv *grpc.Server, healthSrv *health.Server, grace time.Duration, logger *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() {
 		logger.Info("ranking server listening", "addr", listener.Addr().String())
@@ -103,7 +135,7 @@ func run(logger *slog.Logger) error {
 			close(stopped)
 		}()
 
-		timer := time.NewTimer(cfg.ShutdownTimeout)
+		timer := time.NewTimer(grace)
 		defer timer.Stop()
 
 		select {

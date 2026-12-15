@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,6 +22,7 @@ import (
 	"skillswap/internal/httpapp"
 	"skillswap/internal/offeredit"
 	"skillswap/internal/storage"
+	"skillswap/migrations"
 )
 
 type scenario struct {
@@ -58,22 +58,8 @@ func newScenario(t *testing.T) scenario {
 	cfg.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { db.Close() })
-	root := filepath.Join("..", "..", "migrations")
-	files, err := filepath.Glob(filepath.Join(root, "[0-9]*.sql"))
-	if err != nil {
+	if err := migrations.Apply(t.Context(), db, 0, true); err != nil {
 		t.Fatal(err)
-	}
-	for _, name := range []string{"demo", "engagements", "profiles", "mvp"} {
-		files = append(files, filepath.Join(root, "fixtures", name+".sql"))
-	}
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.Exec(string(data)); err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
 	}
 
 	upstream := httptest.NewServer(directory.NewHandler(db))
@@ -148,6 +134,16 @@ func (s scenario) checkState(t *testing.T, accepted, pending, reserved int) {
  (SELECT count(*) FROM agreements WHERE id LIKE 'agreement-reply%')`).Scan(&a, &p, &r, &g)
 	if err != nil || a != accepted || p != pending || r != reserved || g != accepted {
 		t.Fatalf("accepted=%d pending=%d reservations=%d agreements=%d err=%v", a, p, r, g, err)
+	}
+}
+
+func TestRecommendationUsesCompletionRating(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", "/v1/agreements/agreement-1/completion", `{"summary":"Finished","rating":4}`, http.StatusOK)
+	source := storage.NewPostgresRecommendationSource(s.db)
+	ratings, err := source.GetReputations(t.Context(), []string{"author"})
+	if err != nil || ratings["author"] != 4 {
+		t.Fatalf("reputation = %v, error = %v, want author rating 4", ratings, err)
 	}
 }
 

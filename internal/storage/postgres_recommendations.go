@@ -150,11 +150,11 @@ func (s *PostgresRecommendationSource) GetReputations(
 ) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT initiator_id,
-		       ROUND(AVG(rating))::integer
+		       ROUND(AVG(result_rating))::integer
 		FROM agreements
 		WHERE initiator_id = ANY($1::text[])
 		  AND status = 'completed'
-		  AND rating IS NOT NULL
+		  AND result_rating IS NOT NULL
 		GROUP BY initiator_id
 	`, ids)
 

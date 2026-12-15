@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"skillswap/internal/health"
 )
 
 type Offer struct {
@@ -100,9 +103,11 @@ func NewHandler(db *sql.DB) http.Handler {
 		})
 	})
 
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	var readiness func(context.Context) error
+	if db != nil {
+		readiness = db.PingContext
+	}
+	health.Register(mux, readiness)
 
 	return mux
 }

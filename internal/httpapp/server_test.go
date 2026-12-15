@@ -2,14 +2,19 @@ package httpapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"skillswap/domain"
+	"skillswap/internal/storage"
 )
 
 func TestServerWiresSharedStateAndRequestMetadata(t *testing.T) {
@@ -114,6 +119,103 @@ func TestDemoIdentityRejectsInvalidHeaderBeforeHandler(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Request-ID") == "" {
 		t.Fatalf("health: status=%d headers=%v", rec.Code, rec.Header())
 	}
+}
+
+func TestHealthEndpointsFollowStorageAvailability(t *testing.T) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageErr := errors.New("private database error")
+	calls := 0
+	srv, err := NewServer(cfg, slog.New(slog.DiscardHandler), nil, Stores{
+		Agreements: storage.NewInMemoryAgreementStore(),
+		Profiles:   storage.NewInMemoryMatchingStore(),
+		Readiness: func(ctx context.Context) error {
+			calls++
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > time.Second {
+				t.Error("missing readiness check deadline")
+			}
+			return storageErr
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		path   string
+		status int
+		calls  int
+	}{
+		{"/healthz", http.StatusOK, 0},
+		{"/livez", http.StatusOK, 0},
+		{"/readyz", http.StatusServiceUnavailable, 1},
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, step.path, nil))
+		if rec.Code != step.status || calls != step.calls || rec.Header().Get("X-Request-ID") == "" {
+			t.Errorf("%s: status=%d, readiness checks=%d, headers=%v", step.path, rec.Code, calls, rec.Header())
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte(storageErr.Error())) {
+			t.Errorf("%s exposes database diagnostics", step.path)
+		}
+	}
+	storageErr = nil
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK || calls != 2 {
+		t.Errorf("after recovery: status=%d, readiness checks=%d", rec.Code, calls)
+	}
+}
+
+func TestServerShutdownClosesIdleUpstreamConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	idle, closed := make(chan struct{}), make(chan struct{})
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			close(idle)
+		case http.StateClosed:
+			close(closed)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var client *http.Client
+	server, err := NewServer(cfg, slog.New(slog.DiscardHandler), func(_ *http.ServeMux, deps Dependencies) {
+		client = deps.HTTPClient
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	if err := errors.Join(readErr, response.Body.Close()); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, ctx, idle, "idle upstream connection")
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, ctx, closed, "upstream connection close")
 }
 
 func TestLoadConfigRejectsInvalidValues(t *testing.T) {

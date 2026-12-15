@@ -274,29 +274,46 @@ go build ./...
 
 Демонстрация ЛР2: `go run ./cmd/demo`. Для HTTP-сценария ЛР3 без БД запустите в одном терминале `go run ./cmd/directory`, а в другом — `unset SKILLSWAP_DATABASE_URL` и `go run ./cmd/api`. Перезапуск API сбрасывает in-memory фикстуры. Проверка: `curl -i http://127.0.0.1:8080/healthz` и `curl -i http://127.0.0.1:8081/healthz`.
 
-### PostgreSQL, миграции и фикстуры
+### Запуск MVP через Docker Compose
 
 ```bash
-docker compose up -d --wait postgres
-export SKILLSWAP_DATABASE_URL='postgres://skillswap:skillswap@127.0.0.1:5432/skillswap?sslmode=disable'
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_agreements.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_completion.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_engagements.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_profiles.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_offer_version.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_response_version.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/demo.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/engagements.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/profiles.sql
-psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/mvp.sql
-go run ./cmd/api
+docker compose up -d --build --wait --wait-timeout 120
+curl -fsS http://127.0.0.1:8080/livez
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS -H 'X-Demo-User: learner' 'http://127.0.0.1:8080/v1/recommendations?skill=go'
+docker compose down
 ```
 
-Миграции применяются один раз по порядку к пустой БД. Для существующей БД примените только ещё не выполненные миграции по порядку. Если уже применены `001` и `002`, выполните миграции с `003` по `006`. Демонстрационные фикстуры загружайте только при отсутствии соответствующих данных. Для сброса создайте новую пустую демо-БД и повторите команды с новым URL. Демо-учётные данные предназначены только для локального запуска. Без URL маршруты ЛР4 не регистрируются. Для проверки маршрутов engagements дополнительно запустите `go run ./cmd/directory` в отдельном терминале.
+Compose ждёт PostgreSQL и запускает одноразовый сервис `migrate`. API и справочник стартуют после его успешного завершения. Ranking доступен по gRPC внутри сети Compose. API и PostgreSQL публикуются на loopback. Порты можно изменить через `SKILLSWAP_HTTP_PORT` и `SKILLSWAP_POSTGRES_HOST_PORT`.
+
+Мигратор применяет SQL по порядку. Параллельные запуски сериализуются через advisory lock, а записи о выполненных файлах сохраняются в `skillswap_migrations` в той же транзакции. Compose загружает фикстуры при первом развёртывании. Для БД без фикстур задайте `SKILLSWAP_SEED_DEMO=false` перед запуском. Обычный `docker compose down` сохраняет именованный том PostgreSQL.
+
+Для запуска приложений вне Compose задайте им `SKILLSWAP_DATABASE_URL` и выполните `go run ./cmd/migrate`. Аргумент `-seed` загружает демоданные.
+
+Для БД с ранее применёнными вручную миграциями укажите проверенный номер последней миграции при первом запуске мигратора. Например, для миграций 001–005 и загруженных ранее фикстур выполните `go run ./cmd/migrate -baseline=5`. В Compose сначала выполните `docker compose up -d --wait postgres` и `docker compose run --build --rm --no-deps migrate -baseline=5`, затем запустите стек с `SKILLSWAP_SEED_DEMO=false`. Перед миграцией 006 проверьте, что в существующей базе нет нескольких откликов одного пользователя на одно предложение.
+
+### Проверки жизненного цикла
+
+У API и справочника `GET /livez` и прежний `GET /healthz` проверяют HTTP-процесс. `GET /readyz` в режиме PostgreSQL отвечает `503` при разрыве связи с БД и снова `200` после её восстановления. Пробы доступны без `X-Demo-User`. При остановке ranking API использует локальное ранжирование. После запуска ranking общий gRPC-клиент переподключается автоматически. Проверка контейнера ranking использует стандартный gRPC Health Checking Protocol.
+
+По SIGTERM API и справочник закрывают listener, ожидают активные HTTP-запросы и закрывают оставшиеся соединения по истечении срока. Затем процессы освобождают пулы PostgreSQL. API также закрывает gRPC-канал и простаивающие HTTP-соединения справочника. Ranking сначала публикует статус `NOT_SERVING`, затем завершает активные RPC и использует принудительную остановку по таймауту. Таймауты по умолчанию составляют 5 секунд. Для настройки используйте `SKILLSWAP_SHUTDOWN_TIMEOUT`, `DIRECTORY_SHUTDOWN_TIMEOUT` и `SKILLSWAP_RANKING_SHUTDOWN_TIMEOUT`.
+
+### Сквозная приёмка
+
+Требуются Docker Compose, Bash, curl и jq. Запустите `make accept-mvp` или `bash scripts/accept-mvp.sh`. Сценарий использует отдельный проект Compose и автоматически выданные порты. Он проверяет следующие сценарии.
+
+- Ошибка миграции блокирует запуск API и справочника. После устранения причины стек стартует.
+- Публикация, рекомендации, отклик, права, повтор подтверждения и чтение договорённости.
+- При недоступном справочнике отклик остаётся pending. После восстановления автор может его подтвердить.
+- При недоступном ranking API использует fallback. После восстановления снова отвечает ranking.
+- При остановке PostgreSQL API и справочник остаются живы, а readiness меняется с 200 на 503 и обратно. API продолжает работать в том же процессе.
+- API, справочник и ranking штатно останавливаются с кодом 0. После пересоздания контейнеров договорённость и брони сохраняются.
+
+По завершении сценарий удаляет свой проект вместе с его тестовым томом. Go-тесты отдельно проверяют дедлайны и отмену проб, ожидание активных HTTP-запросов и RPC при остановке, принудительное завершение по таймауту и закрытие простаивающих HTTP-соединений. Интеграционные тесты мигратора проверяют параллельный запуск, откат схемы и фикстур, обновление старой базы и сохранение пользовательских изменений при повторном запуске.
 
 ### MVP. От публикации до договорённости
 
-Запустите `go run ./cmd/directory` в отдельном терминале с тем же `SKILLSWAP_DATABASE_URL`, что и у API. Без этой переменной справочник знает только пять демо-предложений. Для локального сценария нужны миграции и фикстуры выше. Миграция 005 совпадает с версией из ЛР4, повторно её выполнять не нужно. Перед 006 проверьте, что в существующей базе нет нескольких откликов одного пользователя на одно предложение.
+Запустите стек Compose с фикстурами. При запуске без Compose используйте одну БД для `go run ./cmd/directory` и `go run ./cmd/api`.
 
 В новом терминале выполните команды по порядку. В примере предложение создаётся с версией 1. В клиенте берите актуальную версию из выдачи и идентификатор договорённости из ответа на подтверждение.
 
@@ -349,7 +366,8 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 
 | Метод и путь | Вход | Результат |
 | --- | --- | --- |
-| GET /healthz | — | 200, X-Request-ID |
+| GET /healthz, GET /livez | — | 200, X-Request-ID |
+| GET /readyz | — | 200 при готовности, 503 при недоступности PostgreSQL |
 | PUT /v1/engagements/{id}/acceptance | без тела и query | Состояние отклика, changed |
 | GET /v1/engagements/{id} | без тела и query | Состояние отклика |
 | `GET /v1/offers` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset` |
@@ -458,7 +476,7 @@ export SKILLSWAP_TEST_DATABASE_URL='postgres://skillswap:skillswap@127.0.0.1:543
 go test -race -tags=integration -count=1 ./...
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) запускает проверки и PostgreSQL 17 service. Интеграционные тесты создают и удаляют собственные схемы; отсутствие БД — ошибка. [История запусков CI](https://github.com/juliatsyganok/skillswap_lab_sem3/actions).
+GitHub Actions (`.github/workflows/ci.yml`) запускает Go-проверки с PostgreSQL 17 и отдельную задачу `accept-mvp` на Docker Compose. Интеграционные тесты создают и удаляют собственные схемы. [История запусков CI](https://github.com/juliatsyganok/skillswap_lab_sem3/actions).
 
 ## Ограничения
 
