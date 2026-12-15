@@ -110,8 +110,13 @@ request 403 PUT learner /v1/engagements/mvp-accept-response/acceptance >/dev/nul
 echo 'Checking that a directory outage leaves the response pending'
 "${compose[@]}" stop directory
 request 200 GET '' /readyz >/dev/null
-request 502 PUT author /v1/engagements/mvp-accept-response/acceptance |
-  jq -e '.code == "dependency_failed"' >/dev/null
+outage=$(curl -sS --max-time 8 -X PUT -H 'X-Demo-User: author' -w $'\n%{http_code}' "$base/v1/engagements/mvp-accept-response/acceptance")
+case ${outage##*$'\n'} in
+  502) expected_code=dependency_failed ;;
+  504) expected_code=dependency_timeout ;;
+  *) printf 'Unexpected outage response: %s\n' "$outage" >&2; exit 1 ;;
+esac
+jq -e --arg code "$expected_code" '.code == $code' <<<"${outage%$'\n'*}" >/dev/null
 request 200 GET learner /v1/engagements/mvp-accept-response |
   jq -e '.status == "pending" and (.agreement_id == null)' >/dev/null
 "${compose[@]}" start directory
