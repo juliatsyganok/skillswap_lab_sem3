@@ -62,7 +62,9 @@ func observeRequests(mux *http.ServeMux, logger *slog.Logger, budget time.Durati
 		}()
 
 		ctx := context.WithValue(r.Context(), requestIDKey, id)
-		if !(r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+		probe := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.URL.Path == "/healthz" || r.URL.Path == "/livez" || r.URL.Path == "/readyz")
+		if !probe {
 			values := r.Header.Values("X-Demo-User")
 			if len(values) != 1 || !demoID.MatchString(values[0]) {
 				_, r.Pattern = mux.Handler(r)

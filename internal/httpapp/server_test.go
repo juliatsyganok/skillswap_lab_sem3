@@ -2,14 +2,17 @@ package httpapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"skillswap/domain"
+	"skillswap/internal/storage"
 )
 
 func TestServerWiresSharedStateAndRequestMetadata(t *testing.T) {
@@ -113,6 +116,55 @@ func TestDemoIdentityRejectsInvalidHeaderBeforeHandler(t *testing.T) {
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Request-ID") == "" {
 		t.Fatalf("health: status=%d headers=%v", rec.Code, rec.Header())
+	}
+}
+
+func TestHealthEndpointsFollowStorageAvailability(t *testing.T) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageErr := errors.New("private database error")
+	calls := 0
+	srv, err := NewServer(cfg, slog.New(slog.DiscardHandler), nil, Stores{
+		Agreements: storage.NewInMemoryAgreementStore(),
+		Profiles:   storage.NewInMemoryMatchingStore(),
+		Readiness: func(ctx context.Context) error {
+			calls++
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > time.Second {
+				t.Error("missing readiness check deadline")
+			}
+			return storageErr
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		path   string
+		status int
+		calls  int
+	}{
+		{"/healthz", http.StatusOK, 0},
+		{"/livez", http.StatusOK, 0},
+		{"/readyz", http.StatusServiceUnavailable, 1},
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, step.path, nil))
+		if rec.Code != step.status || calls != step.calls || rec.Header().Get("X-Request-ID") == "" {
+			t.Errorf("%s: status=%d, readiness checks=%d, headers=%v", step.path, rec.Code, calls, rec.Header())
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte(storageErr.Error())) {
+			t.Errorf("%s exposes database diagnostics", step.path)
+		}
+	}
+	storageErr = nil
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK || calls != 2 {
+		t.Errorf("after recovery: status=%d, readiness checks=%d", rec.Code, calls)
 	}
 }
 

@@ -62,17 +62,10 @@ func run(logger *slog.Logger) error {
 		}
 		defer db.Close()
 
-		ctx, cancel := context.WithTimeout(stop, cfg.CommandTimeout)
-		err = db.PingContext(ctx)
-		cancel()
-
-		if err != nil {
-			return fmt.Errorf("PostgreSQL unavailable: check SKILLSWAP_DATABASE_URL and database status")
-		}
-
 		stores = append(stores, httpapp.Stores{
 			Agreements: storage.NewPostgresAgreementStore(db),
 			Profiles:   storage.NewPostgresProfileStore(db),
+			Readiness:  db.PingContext,
 		})
 
 		logger.Info("using PostgreSQL storage")
@@ -100,10 +93,12 @@ func run(logger *slog.Logger) error {
 
 	rankingClient := rankingpb.NewRankingServiceClient(rankingConn)
 
+	var upstreamClient *http.Client
 	server, err := httpapp.NewServer(
 		cfg,
 		logger,
 		func(mux *http.ServeMux, deps httpapp.Dependencies) {
+			upstreamClient = deps.HTTPClient
 			registerOffers(mux, deps)
 			registerEngagements(mux, deps, logger)
 			registerRecommendations(mux, deps, db, rankingClient, logger)
@@ -129,6 +124,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	defer upstreamClient.CloseIdleConnections()
 
 	listener, err := net.Listen("tcp", server.Addr)
 

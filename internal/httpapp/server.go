@@ -1,6 +1,7 @@
 package httpapp
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"skillswap/internal/admission"
 	"skillswap/internal/agreement"
 	"skillswap/internal/discovery"
+	"skillswap/internal/health"
 	"skillswap/internal/matching"
 	"skillswap/internal/storage"
 )
@@ -27,6 +29,7 @@ type AgreementStore interface {
 type Stores struct {
 	Agreements AgreementStore
 	Profiles   matching.ProfileReader
+	Readiness  func(context.Context) error
 }
 
 type Dependencies struct {
@@ -47,10 +50,12 @@ func NewServer(
 ) (*http.Server, error) {
 	var state AgreementStore
 	var profiles matching.ProfileReader
+	var readiness func(context.Context) error
 
 	if len(stores) > 0 {
 		state = stores[0].Agreements
 		profiles = stores[0].Profiles
+		readiness = stores[0].Readiness
 
 		if state == nil || profiles == nil {
 			return nil, fmt.Errorf("incomplete storage configuration")
@@ -86,9 +91,7 @@ func NewServer(
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	health.Register(mux, readiness)
 
 	if register != nil {
 		register(mux, Dependencies{
