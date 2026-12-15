@@ -10,7 +10,7 @@
 
 ## Состояние проекта
 
-Реализованные компоненты ЛР1–ЛР4 объединены в `main` (PR [#23](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/23), `55a668b`). База ЛР3 для ЛР4: `4ab537d`; исходная реализация переноса: `8a21fc5`. В коммите `be1600e` в `main` также вошла интеграция предложений, откликов и профилей с PostgreSQL. HTTP-зависимость подключена в `416e42a`. Редактирование описания предложения с проверкой версии реализовано в ветке `feature/lr4-offer-version`.
+Реализованные компоненты ЛР1–ЛР4 объединены в `main` (PR [#23](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/23), `55a668b`). База ЛР3 для ЛР4: `4ab537d`; исходная реализация переноса: `8a21fc5`. В коммите `be1600e` в `main` также вошла интеграция предложений, откликов и профилей с PostgreSQL. Внешняя HTTP-зависимость C вошла в `main` через PR [#25](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/25). Редактирование описания предложения с проверкой версии реализовано в ветке `feature/lr4-offer-version`.
 
 ## Технологии
 
@@ -125,13 +125,15 @@ go test -race ./...
 | `GET /v1/engagements/{id}` | `agreement.Engagements.Get` | Новое: чтение общего store, доступ только участникам | A |
 
 ```bash
+go run ./cmd/directory
 go run ./cmd/api
 ./requests/engagements.sh
+./requests/directory.sh
 go test -v ./internal/engagementapi ./cmd/api
 ```
 
-Справочник предложений пока локальный (`agreement.LocalOfferDirectory`);
-Точка подключения будущего HTTP-клиента C — `registerEngagements` в `cmd/api/main.go`.
+Справочник предложений — внешний HTTP-сервис `cmd/directory`. Клиент
+`agreement.HTTPDirectory` подключается в `registerEngagements` в `cmd/api/main.go`.
 В `httpapp.Dependencies.Responses` теперь требуется также `GetOffer`
 (тип `agreement.EngagementReader`).
 
@@ -181,7 +183,7 @@ go test -v ./internal/engagementapi ./cmd/api
 | Отмена и завершение | Первый терминальный переход сохраняется, второй отклоняется | Оба порядка с настоящими application-командами на отдельных соединениях | B/D |
 | Ожидание блокировки | Запрос укладывается в бюджет, после снятия блокировки допустимая команда проходит | Удержание строки другой транзакцией, таймаут и успешный повтор | D |
 
-Порядок блокировок и таблица HTTP-ошибок описаны в [контракте API](api-contract.md). Код и проверки роли D подготовлены с помощью Codex.
+Порядок блокировок и таблица HTTP-ошибок описаны в [контракте API](api-contract.md).
 
 ### Отмена договорённости (B)
 
@@ -219,7 +221,7 @@ bash requests/cancellation.sh
 
 В режиме с `SKILLSWAP_DATABASE_URL` профили, предложения, отклики, договорённости и резервы используют одну БД. `PostgresAgreementStore` обслуживает чтение предложений и откликов и атомарное подтверждение; `PostgresProfileStore` предоставляет чтение профилей для Matching и Discovery. При подтверждении отклика создаются договорённость и два резерва в одной транзакции; повтор не создаёт вторую договорённость. Без URL сохраняется демонстрационный режим in-memory, без маршрутов операций ЛР4.
 
-Автор интеграции — [@juliatsyganok](https://github.com/juliatsyganok); исходные коммиты `944afa8`, `0da1817`. При разработке и проверке использовался AI.
+Автор интеграции — [@juliatsyganok](https://github.com/juliatsyganok); исходные коммиты `944afa8`, `0da1817`.
 
 ### Редактирование предложения с версией (C)
 
@@ -270,7 +272,7 @@ go mod download
 go build ./...
 ```
 
-Демонстрация ЛР2: `go run ./cmd/demo`. Для HTTP-сценария ЛР3 без БД: `unset SKILLSWAP_DATABASE_URL`, затем `go run ./cmd/api`. Перезапуск сбрасывает in-memory фикстуры. Проверка: `curl -i http://127.0.0.1:8080/healthz`.
+Демонстрация ЛР2: `go run ./cmd/demo`. Для HTTP-сценария ЛР3 без БД запустите в одном терминале `go run ./cmd/directory`, а в другом — `unset SKILLSWAP_DATABASE_URL` и `go run ./cmd/api`. Перезапуск API сбрасывает in-memory фикстуры. Проверка: `curl -i http://127.0.0.1:8080/healthz` и `curl -i http://127.0.0.1:8081/healthz`.
 
 ### PostgreSQL, миграции и фикстуры
 
@@ -288,7 +290,7 @@ psql "$SKILLSWAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/fixtures/profile
 go run ./cmd/api
 ```
 
-Миграции применяются один раз по порядку к пустой БД. Для существующей БД примените только ещё не выполненные миграции по порядку. Если уже применены `001` и `002`, выполните `003`, `004` и `005`; демонстрационные фикстуры загружайте только при отсутствии соответствующих данных. Для сброса создайте новую пустую демо-БД и повторите команды с новым URL. Демо-учётные данные предназначены только для локального запуска. Без URL маршруты ЛР4 не регистрируются.
+Миграции применяются один раз по порядку к пустой БД. Для существующей БД примените только ещё не выполненные миграции по порядку. Если уже применены `001` и `002`, выполните `003`, `004` и `005`; демонстрационные фикстуры загружайте только при отсутствии соответствующих данных. Для сброса создайте новую пустую демо-БД и повторите команды с новым URL. Демо-учётные данные предназначены только для локального запуска. Без URL маршруты ЛР4 не регистрируются. Для проверки маршрутов engagements дополнительно запустите `go run ./cmd/directory` в отдельном терминале.
 
 ### Локальная конфигурация
 
@@ -317,7 +319,7 @@ go run ./cmd/api
 | `SKILLSWAP_DATABASE_URL` | не задана | PostgreSQL для приложения |
 | `SKILLSWAP_TEST_DATABASE_URL` | не задана | Отдельная БД для интеграционных тестов |
 
-Внешняя зависимость C: конфигурация клиента предусмотрена, но в текущем runtime используется LocalOfferDirectory. Отдельная команда запуска внешнего сервиса не предусмотрена в данном сценарии.
+Внешняя зависимость C запускается командой `go run ./cmd/directory`; по умолчанию она слушает `127.0.0.1:8081`. Адрес можно изменить через `DIRECTORY_ADDR`, а в API — через `SKILLSWAP_UPSTREAM_URL`. Учебные режимы отказа переключаются через `PUT /admin/mode/{ok,missing,error,slow,large}`; совместный сценарий проверяет `requests/directory.sh`.
 
 ## HTTP API
 
@@ -379,7 +381,7 @@ curl -i -H 'X-Demo-User: learner' http://127.0.0.1:8080/v1/agreements/agreement-
 psql "$SKILLSWAP_DATABASE_URL" -c "SELECT * FROM reservations WHERE agreement_id='agreement-1';"
 ```
 
-Ожидаются active, revision 2 и резервы slot-3/slot-4. Для отдельных сценариев на свежих фикстурах: `bash requests/engagements.sh`, `bash requests/completion.sh`, `bash requests/cancellation.sh`. Последние два проверяют HTTP и БД; перед каждым восстановите чистую фикстуру.
+Ожидаются active, revision 2 и резервы slot-3/slot-4. Для отдельных сценариев на свежих фикстурах: `bash requests/engagements.sh`, `bash requests/directory.sh`, `bash requests/completion.sh`, `bash requests/cancellation.sh`. Сценарий `directory.sh` требует запущенные `cmd/api` и `cmd/directory`; последние два проверяют HTTP и БД, перед каждым восстановите чистую фикстуру.
 
 ## Тестирование и CI
 

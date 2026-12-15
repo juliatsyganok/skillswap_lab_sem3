@@ -80,6 +80,7 @@ func run(logger *slog.Logger) error {
 		func(mux *http.ServeMux, deps httpapp.Dependencies) {
 			registerOffers(mux, deps)
 			registerEngagements(mux, deps, logger)
+			registerRecommendations(mux, deps, db)
 
 			if db != nil {
 				registerAgreements(mux, db, cfg, logger)
