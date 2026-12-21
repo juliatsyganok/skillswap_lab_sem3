@@ -73,6 +73,7 @@ func newScenario(t *testing.T) scenario {
 	store := storage.NewPostgresAgreementStore(db)
 	server, err := httpapp.NewServer(config, logger, func(mux *http.ServeMux, deps httpapp.Dependencies) {
 		registerOffers(mux, deps)
+		registerRecommendations(mux, deps, db, nil, logger)
 		registerEngagements(mux, deps, logger)
 		registerAgreements(mux, db, config, logger)
 		httpapi.RegisterPublication(mux, store, httpapp.ActorID)
@@ -139,11 +140,91 @@ func (s scenario) checkState(t *testing.T, accepted, pending, reserved int) {
 
 func TestRecommendationUsesCompletionRating(t *testing.T) {
 	s := newScenario(t)
-	s.expect(t, "author", "POST", "/v1/agreements/agreement-1/completion", `{"summary":"Finished","rating":4}`, http.StatusOK)
+	const path = "/v1/agreements/agreement-1/completion"
 	source := storage.NewPostgresRecommendationSource(s.db)
-	ratings, err := source.GetReputations(t.Context(), []string{"author"})
-	if err != nil || ratings["author"] != 4 {
-		t.Fatalf("reputation = %v, error = %v, want author rating 4", ratings, err)
+	checkReputations := func(want map[string]int) {
+		t.Helper()
+		ratings, err := source.GetReputations(t.Context(), []string{"author", "learner", "mentor"})
+		if err != nil || len(ratings) != len(want) {
+			t.Fatalf("reputation = %v, error = %v, want %v", ratings, err, want)
+		}
+		for id, rating := range want {
+			if ratings[id] != rating {
+				t.Fatalf("reputation = %v, want %v", ratings, want)
+			}
+		}
+	}
+	checkAuthorLast := func(partial bool) {
+		t.Helper()
+		result := s.expect(t, "learner", "GET", "/v1/recommendations?limit=10", "", http.StatusOK)
+		items, ok := result["items"].([]any)
+		if !ok || len(items) != 5 || result["partial"] != partial {
+			t.Fatalf("unexpected recommendations: %v", result)
+		}
+		last, ok := items[len(items)-1].(map[string]any)
+		if !ok || last["id"] != "offer-1" {
+			t.Fatalf("offer-1 should be last: %v", items)
+		}
+	}
+
+	// Rating 5 from author belongs to learner, never to author.
+	first := s.expect(t, "author", "POST", path, `{"summary":"Finished","rating":5}`, http.StatusOK)
+	if first["changed"] != true {
+		t.Fatalf("first: %v", first)
+	}
+	checkReputations(map[string]int{"learner": 5})
+
+	// Give the otherwise equivalent mentor offers a reputation of 3.
+	s.expect(t, "author", "POST", "/v1/agreements/agreement-2/completion", `{"summary":"Finished","rating":3}`, http.StatusOK)
+	checkReputations(map[string]int{"learner": 5, "mentor": 3})
+	checkAuthorLast(true)
+
+	// The second party really records its own rating of the author.
+	second := s.expect(t, "learner", "POST", path, `{"summary":"Other summary","rating":1}`, http.StatusOK)
+	if second["changed"] != true || second["revision"] != float64(2) {
+		t.Fatalf("second: %v", second)
+	}
+	checkReputations(map[string]int{"author": 1, "learner": 5, "mentor": 3})
+	checkAuthorLast(false)
+
+	repeat := s.expect(t, "learner", "POST", path, `{"summary":"Other summary","rating":1}`, http.StatusOK)
+	if repeat["changed"] != false {
+		t.Fatalf("repeat: %v", repeat)
+	}
+	conflict := s.expect(t, "learner", "POST", path, `{"summary":"Other summary","rating":5}`, http.StatusConflict)
+	if conflict["code"] != "rating_conflict" {
+		t.Fatalf("conflict: %v", conflict)
+	}
+	s.expect(t, "mentor", "POST", path, `{"summary":"Forbidden","rating":5}`, http.StatusForbidden)
+	s.expect(t, "author", "POST", path, `{"summary":"Spoof","rating":5,"rated_id":"author"}`, http.StatusBadRequest)
+	checkReputations(map[string]int{"author": 1, "learner": 5, "mentor": 3})
+
+	// A second agreement contributes another received rating to author's average.
+	s.expect(t, "mentor", "POST", "/v1/agreements/agreement-2/completion", `{"summary":"Finished","rating":3}`, http.StatusOK)
+	checkReputations(map[string]int{"author": 2, "learner": 5, "mentor": 3})
+
+	var count, reservations int
+	err := s.db.QueryRow(`SELECT (SELECT count(*) FROM agreement_ratings),
+		(SELECT count(*) FROM reservations WHERE agreement_id IN ('agreement-1', 'agreement-2'))`).Scan(&count, &reservations)
+	if err != nil || count != 4 || reservations != 0 {
+		t.Fatalf("ratings=%d reservations=%d err=%v", count, reservations, err)
+	}
+}
+
+func TestLegacyCompletionRatingDoesNotAffectReputation(t *testing.T) {
+	s := newScenario(t)
+	s.exec(t, `DELETE FROM reservations WHERE agreement_id = 'agreement-1';
+		UPDATE agreements SET status = 'completed', revision = 2,
+		result_summary = 'Legacy completion', result_rating = 5 WHERE id = 'agreement-1'`)
+	source := storage.NewPostgresRecommendationSource(s.db)
+	ratings, err := source.GetReputations(t.Context(), []string{"author", "learner"})
+	if err != nil || len(ratings) != 0 {
+		t.Fatalf("legacy reputation = %v, error = %v", ratings, err)
+	}
+	s.expect(t, "learner", "POST", "/v1/agreements/agreement-1/completion", `{"summary":"Finished","rating":1}`, http.StatusOK)
+	ratings, err = source.GetReputations(t.Context(), []string{"author", "learner"})
+	if err != nil || len(ratings) != 1 || ratings["author"] != 1 {
+		t.Fatalf("new reputation = %v, error = %v", ratings, err)
 	}
 }
 

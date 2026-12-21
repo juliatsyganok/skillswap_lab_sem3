@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -178,16 +179,18 @@ func (r *PostgresRepository) GetAgreement(ctx context.Context, id, actor string)
 	var result Result
 	var summary sql.NullString
 	var rating sql.NullInt64
+	var ratingsJSON []byte
 	var count int
 	// One statement reads matching status, result and reservations from the same snapshot.
 	err := r.DB.QueryRowContext(ctx, `
 SELECT a.id, a.initiator_id, a.partner_id, a.status, a.revision, a.result_summary, a.result_rating,
+       `+completionRatingsSQL+`,
        count(r.slot_id),
        coalesce(max(r.slot_id) FILTER (WHERE r.participant_id = a.initiator_id), ''),
        coalesce(max(r.slot_id) FILTER (WHERE r.participant_id = a.partner_id), '')
 FROM agreements a LEFT JOIN reservations r ON r.agreement_id = a.id
 WHERE a.id = $1 GROUP BY a.id`, id).Scan(
-		&a.ID, &a.InitiatorID, &a.PartnerID, &a.Status, &a.Revision, &summary, &rating,
+		&a.ID, &a.InitiatorID, &a.PartnerID, &a.Status, &a.Revision, &summary, &rating, &ratingsJSON,
 		&count, &result.InitiatorSlotID, &result.PartnerSlotID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Result{}, ErrNotFound
@@ -207,6 +210,9 @@ WHERE a.id = $1 GROUP BY a.id`, id).Scan(
 	result.AgreementID, result.Status, result.Revision = a.ID, a.Status, a.Revision
 	if a.Status == "completed" {
 		result.Completion = &Completion{Summary: summary.String, Rating: int(rating.Int64)}
+		if err := json.Unmarshal(ratingsJSON, &result.Completion.Ratings); err != nil {
+			return Result{}, err
+		}
 	}
 	return result, nil
 }

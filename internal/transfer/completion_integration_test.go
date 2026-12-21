@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,8 @@ func TestCompleteAgreement(t *testing.T) {
 
 	first, err := service.Complete(ctx, cmd)
 	if err != nil || !first.Changed || first.Status != "completed" || first.Revision != 2 ||
-		first.Completion == nil || first.Completion.Summary != cmd.Summary || first.Completion.Rating != cmd.Rating {
+		first.Completion == nil || first.Completion.Summary != cmd.Summary || first.Completion.Rating != cmd.Rating ||
+		!reflect.DeepEqual(first.Completion.Ratings, []Rating{{RaterID: "author", RatedID: "learner", Rating: 5}}) {
 		t.Fatalf("complete = %+v, %v", first, err)
 	}
 	assertReservations(t, db, 0)
@@ -58,18 +60,43 @@ func TestCompleteAgreement(t *testing.T) {
 	service = NewService(NewPostgresRepository(reopened))
 	got, err := service.GetAgreement(ctx, cmd.AgreementID, "learner")
 	if err != nil || got.Status != "completed" || got.Revision != 2 ||
-		got.Completion == nil || *got.Completion != *first.Completion ||
+		!reflect.DeepEqual(got.Completion, first.Completion) ||
 		got.InitiatorSlotID != "" || got.PartnerSlotID != "" {
 		t.Fatalf("GET = %+v, %v", got, err)
 	}
 	retry := cmd
 	retry.Summary = "Other text"
-	retry.ActorID = "learner"
 	again, err := service.Complete(ctx, retry)
 	if err != nil || again.Changed || again.Revision != 2 ||
-		again.Completion == nil || *again.Completion != *first.Completion {
+		!reflect.DeepEqual(again.Completion, first.Completion) {
 		t.Fatalf("repeat = %+v, %v", again, err)
 	}
+	retry.ActorID = "learner"
+	retry.Rating = 1
+	second, err := service.Complete(ctx, retry)
+	wantRatings := []Rating{
+		{RaterID: "author", RatedID: "learner", Rating: 5},
+		{RaterID: "learner", RatedID: "author", Rating: 1},
+	}
+	if err != nil || !second.Changed || second.Revision != 2 || second.Status != "completed" ||
+		second.Completion == nil || second.Completion.Summary != cmd.Summary ||
+		second.Completion.Rating != cmd.Rating || !reflect.DeepEqual(second.Completion.Ratings, wantRatings) {
+		t.Fatalf("second rating = %+v, %v", second, err)
+	}
+	got, err = service.GetAgreement(ctx, cmd.AgreementID, "author")
+	if err != nil || !reflect.DeepEqual(got.Completion, second.Completion) || got.Revision != 2 {
+		t.Fatalf("GET after second rating = %+v, %v", got, err)
+	}
+	again, err = service.Complete(ctx, retry)
+	if err != nil || again.Changed || !reflect.DeepEqual(again.Completion, second.Completion) {
+		t.Fatalf("repeat second rating = %+v, %v", again, err)
+	}
+	retry.Rating = 4
+	if _, err := service.Complete(ctx, retry); !errors.Is(err, ErrRatingConflict) {
+		t.Fatalf("different repeat: %v", err)
+	}
+	assertReservations(t, db, 0)
+	assertOtherAgreement(t, db)
 	retry.ActorID = "outsider"
 	if _, err = service.Complete(ctx, retry); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("forbidden repeat: %v", err)
@@ -114,7 +141,7 @@ func completionDB(t *testing.T) (*sql.DB, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, name := range []string{"001_agreements.sql", "002_completion.sql", "fixtures/demo.sql"} {
+	for _, name := range []string{"001_agreements.sql", "002_completion.sql", "007_agreement_ratings.sql", "fixtures/demo.sql"} {
 		query, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)

@@ -168,6 +168,8 @@ func (h *TransferHandler) writeOperationError(ctx context.Context, w http.Respon
 		writeError(w, 409, "same_slots", "slots are unchanged")
 	case errors.Is(err, transfer.ErrCommandConflict):
 		writeError(w, 409, "command_conflict", "command ID is already used")
+	case errors.Is(err, transfer.ErrRatingConflict):
+		writeError(w, 409, "rating_conflict", "rating already recorded with another value")
 	case errors.Is(err, transfer.ErrInvalidTransition):
 		writeError(w, 409, "invalid_transition", "agreement or proposal does not allow the operation")
 	case errors.Is(err, transfer.ErrRetryable):
