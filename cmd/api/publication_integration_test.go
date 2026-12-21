@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -394,4 +395,60 @@ func TestPublicationEditInvalidatesResponse(t *testing.T) {
 	s.expect(t, "author", "PUT", offers+"/mvp", `{"expected_version":1,"description":"Updated lesson"}`, 200)
 	s.expect(t, "author", "PUT", acceptance, "", 409)
 	s.checkState(t, 0, 1, 0)
+}
+
+func TestRespondAgainAfterCancellation(t *testing.T) {
+	s := newScenario(t)
+	s.expect(t, "author", "POST", offers, publicationBody, 201)
+	s.expect(t, "learner", "POST", responses, replyBody, 201)
+	s.expect(t, "author", "PUT", acceptance, "", 200)
+	s.expect(t, "author", "PUT", "/v1/agreements/agreement-reply/cancellation", "", 200)
+	for _, path := range []string{offers, "/v1/recommendations"} {
+		result := s.expect(t, "learner", "GET", path+"?skill=go", "", 200)
+		found := false
+		for _, item := range result["items"].([]any) {
+			if item.(map[string]any)["id"] == "mvp" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing canceled offer in %s", path)
+		}
+	}
+	s.expect(t, "learner", "POST", responses, replyBody, 200)
+	s.expect(t, "learner", "POST", responses, strings.Replace(replyBody, "reply", "reply2", 1), 201)
+	s.expect(t, "learner", "POST", responses, strings.Replace(replyBody, "reply", "reply3", 1), 409)
+	s.expect(t, "author", "PUT", "/v1/engagements/reply2/acceptance", "", 200)
+	s.checkState(t, 2, 0, 2)
+}
+
+func TestOffersDatabaseLockTimeout(t *testing.T) {
+	s := newScenario(t)
+	gate, err := s.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback()
+	if _, err = gate.Exec("LOCK TABLE offers IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest("GET", offers, nil).WithContext(ctx)
+	req.Header.Set("X-Demo-User", "learner")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { s.handler.ServeHTTP(w, req); close(done) }()
+	select {
+	case <-done:
+		if w.Code != 504 {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("request ignored deadline")
+	}
+	if err = gate.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(t, "learner", "GET", offers, "", 200)
 }

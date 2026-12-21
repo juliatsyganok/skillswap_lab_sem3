@@ -39,11 +39,26 @@ func (a *OffersAdapter) SearchOffers(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	user, err := a.users.Get(actorID)
+	var user domain.User
+	var err error
+	if r, ok := a.users.(interface {
+		GetContext(context.Context, string) (domain.User, error)
+	}); ok {
+		user, err = r.GetContext(ctx, actorID)
+	} else {
+		user, err = a.users.Get(actorID)
+	}
 	if err != nil {
 		return nil, err
 	}
-	offers, err := a.discovery.FindRelevant(user)
+	var offers []domain.Offer
+	if r, ok := a.discovery.(interface {
+		FindRelevantContext(context.Context, domain.User) ([]domain.Offer, error)
+	}); ok {
+		offers, err = r.FindRelevantContext(ctx, user)
+	} else {
+		offers, err = a.discovery.FindRelevant(user)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +77,7 @@ func (a *OffersAdapter) SearchOffers(
 		return result[i].ID < result[j].ID
 	})
 
-	return result, nil
+	return result, ctx.Err()
 }
 
 var _ OfferSearcher = (*OffersAdapter)(nil)

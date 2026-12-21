@@ -61,6 +61,8 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("invalid SKILLSWAP_DATABASE_URL")
 		}
 		defer db.Close()
+		db.SetMaxOpenConns(16)
+		db.SetMaxIdleConns(8)
 
 		stores = append(stores, httpapp.Stores{
 			Agreements: storage.NewPostgresAgreementStore(db),

@@ -151,6 +151,10 @@ func (h *OffersHandler) GetOffers(
 
 	if err != nil {
 		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			writeError(w, http.StatusGatewayTimeout, "request_timeout", "Истекло время запроса")
+		case errors.Is(err, context.Canceled):
+			writeError(w, http.StatusServiceUnavailable, "request_canceled", "Запрос отменён")
 		case errors.Is(err, domain.ErrNotFound):
 			writeError(
 				w,

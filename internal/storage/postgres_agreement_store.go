@@ -107,7 +107,11 @@ func (s *PostgresAgreementStore) GetResponseContext(ctx context.Context, id stri
 }
 
 func (s *PostgresAgreementStore) GetOffers() ([]domain.Offer, error) {
-	rows, err := s.db.Query(`
+	return s.GetOffersContext(context.Background())
+}
+
+func (s *PostgresAgreementStore) GetOffersContext(ctx context.Context) ([]domain.Offer, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, author_id, skill_name, skill_level,
 		       wants_in_return, format, status, version
 		FROM offers
@@ -137,27 +141,37 @@ func (s *PostgresAgreementStore) GetOffers() ([]domain.Offer, error) {
 }
 
 func (s *PostgresAgreementStore) ListResponses() ([]domain.Response, error) {
-	return s.readResponses(`
+	return s.ListResponsesContext(context.Background())
+}
+
+func (s *PostgresAgreementStore) ListResponsesContext(ctx context.Context) ([]domain.Response, error) {
+	return s.readResponses(ctx, `
 		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,'')
 		FROM responses
+ WHERE NOT agreement_canceled
 		ORDER BY id
 	`)
 }
 
 func (s *PostgresAgreementStore) GetResponsesByUser(userID string) ([]domain.Response, error) {
-	return s.readResponses(`
+	return s.GetResponsesByUserContext(context.Background(), userID)
+}
+
+func (s *PostgresAgreementStore) GetResponsesByUserContext(ctx context.Context, userID string) ([]domain.Response, error) {
+	return s.readResponses(ctx, `
 		SELECT id, offer_id, user_id, status, COALESCE(agreement_id,'')
 		FROM responses
-		WHERE user_id = $1
+		WHERE user_id = $1 AND NOT agreement_canceled
 		ORDER BY id
 	`, userID)
 }
 
 func (s *PostgresAgreementStore) readResponses(
+	ctx context.Context,
 	query string,
 	args ...any,
 ) ([]domain.Response, error) {
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 
 	if err != nil {
 		return nil, storageError(err)

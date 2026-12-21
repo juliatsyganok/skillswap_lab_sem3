@@ -78,7 +78,7 @@ func (s *PostgresRecommendationSource) GetCandidates(
 		      FROM responses r
 		      WHERE r.offer_id = o.id
 		        AND r.user_id = $1
-		        AND r.status = 'accepted'
+		        AND r.status = 'accepted' AND NOT r.agreement_canceled
 		  )
 		ORDER BY o.id
 		LIMIT $6

@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"fmt"
 
 	"skillswap/domain"
@@ -115,15 +116,36 @@ func NewService(reader OfferReader, responses ResponseReader) *Service {
 // FindRelevant возвращает релевантные предложения без тех, по которым
 // договорённость пользователя уже подтверждена.
 func (s *Service) FindRelevant(user domain.User) ([]domain.Offer, error) {
-	offers, err := s.reader.GetOffers()
+	return s.FindRelevantContext(context.Background(), user)
+}
+func (s *Service) FindRelevantContext(ctx context.Context, user domain.User) ([]domain.Offer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var offers []domain.Offer
+	var err error
+	if r, ok := s.reader.(interface {
+		GetOffersContext(context.Context) ([]domain.Offer, error)
+	}); ok {
+		offers, err = r.GetOffersContext(ctx)
+	} else {
+		offers, err = s.reader.GetOffers()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get offers: %w", err)
 	}
 
-	responses, err := s.responses.GetResponsesByUser(user.ID)
+	var responses []domain.Response
+	if r, ok := s.responses.(interface {
+		GetResponsesByUserContext(context.Context, string) ([]domain.Response, error)
+	}); ok {
+		responses, err = r.GetResponsesByUserContext(ctx, user.ID)
+	} else {
+		responses, err = s.responses.GetResponsesByUser(user.ID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get responses: %w", err)
 	}
 
-	return ExcludeConfirmed(FindRelevant(user, offers), user.ID, responses), nil
+	return ExcludeConfirmed(FindRelevant(user, offers), user.ID, responses), ctx.Err()
 }
