@@ -52,6 +52,7 @@ func (c Config) RecommendationSettings() RecommendationSettings {
 }
 
 type Config struct {
+	DemoMode                      bool
 	Recommendations               RecommendationSettings
 	Addr                          string
 	UpstreamURL                   string

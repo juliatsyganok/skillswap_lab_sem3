@@ -55,7 +55,7 @@ Go 1.27.1, PostgreSQL 17 (postgres:17-alpine), pgx v5.13.0, net/http, JSON, Dock
 ### HTTP runtime и интеграция (D)
 
 ```bash
-go run ./cmd/api
+SKILLSWAP_STORAGE_MODE=memory go run ./cmd/api
 curl -i http://127.0.0.1:8080/healthz
 ```
 
@@ -126,7 +126,7 @@ go test -race ./...
 
 ```bash
 go run ./cmd/directory
-go run ./cmd/api
+SKILLSWAP_STORAGE_MODE=memory go run ./cmd/api
 ./requests/engagements.sh
 ./requests/directory.sh
 go test -v ./internal/engagementapi ./cmd/api
@@ -220,7 +220,7 @@ bash requests/cancellation.sh
 
 ### Интеграция общего состояния с PostgreSQL
 
-В режиме с `SKILLSWAP_DATABASE_URL` профили, предложения, отклики, договорённости и резервы используют одну БД. `PostgresAgreementStore` обслуживает чтение предложений и откликов и атомарное подтверждение; `PostgresProfileStore` предоставляет чтение профилей для Matching и Discovery. При подтверждении отклика создаются договорённость и два резерва в одной транзакции; повтор не создаёт вторую договорённость. Без URL сохраняется демонстрационный режим in-memory, без маршрутов операций ЛР4.
+В режиме с `SKILLSWAP_DATABASE_URL` профили, предложения, отклики, договорённости и резервы используют одну БД. `PostgresAgreementStore` обслуживает чтение предложений и откликов и атомарное подтверждение; `PostgresProfileStore` предоставляет чтение профилей для Matching и Discovery. При подтверждении отклика создаются договорённость и два резерва в одной транзакции; повтор не создаёт вторую договорённость. Без URL запуск запрещён, кроме явно выбранного режима `SKILLSWAP_STORAGE_MODE=memory` (без маршрутов операций ЛР4).
 
 Автор интеграции — [@juliatsyganok](https://github.com/juliatsyganok); исходные коммиты `944afa8`, `0da1817`.
 
@@ -273,7 +273,7 @@ go mod download
 go build ./...
 ```
 
-Демонстрация ЛР2: `go run ./cmd/demo`. Для HTTP-сценария ЛР3 без БД запустите в одном терминале `go run ./cmd/directory`, а в другом — `unset SKILLSWAP_DATABASE_URL` и `go run ./cmd/api`. Перезапуск API сбрасывает in-memory фикстуры. Проверка: `curl -i http://127.0.0.1:8080/healthz` и `curl -i http://127.0.0.1:8081/healthz`.
+Демонстрация ЛР2: `go run ./cmd/demo`. Для HTTP-сценария ЛР3 без БД запустите в одном терминале `go run ./cmd/directory`, а в другом — `unset SKILLSWAP_DATABASE_URL` и `SKILLSWAP_STORAGE_MODE=memory go run ./cmd/api`. Перезапуск API сбрасывает in-memory фикстуры. Проверка: `curl -i http://127.0.0.1:8080/healthz` и `curl -i http://127.0.0.1:8081/healthz`.
 
 ### Запуск MVP через Docker Compose
 
@@ -356,7 +356,8 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `SKILLSWAP_DATABASE_URL` | не задана | PostgreSQL для приложения |
+| `SKILLSWAP_STORAGE_MODE` | postgres | postgres или явный memory (только демо) |
+| `SKILLSWAP_DATABASE_URL` | не задана | Обязательна для postgres, запрещена для memory |
 | `SKILLSWAP_TEST_DATABASE_URL` | не задана | Отдельная БД для интеграционных тестов |
 
 Внешняя зависимость C запускается командой `go run ./cmd/directory`; по умолчанию она слушает `127.0.0.1:8081`. Адрес можно изменить через `DIRECTORY_ADDR`, а в API — через `SKILLSWAP_UPSTREAM_URL`. Учебные режимы отказа переключаются через `PUT /admin/mode/{ok,missing,error,slow,large}`; совместный сценарий проверяет `requests/directory.sh`.
@@ -493,3 +494,9 @@ GitHub Actions (`.github/workflows/ci.yml`) запускает Go-проверк
 После отмены договорённости старый отклик остаётся доступен по своему ID. Повтор с тем же ID возвращает исторический отклик; для новой попытки нужен новый ID и актуальная версия предложения. Миграция 008 помечает отклики отменённых договорённостей и исключает их из ограничения уникальности и фильтра подтверждённых откликов. Для остальных откликов прежнее ограничение сохраняется. Обычный поиск и рекомендации снова показывают подходящее предложение после отмены.
 
 Чтения PostgreSQL в HTTP-поиске используют контекст запроса; истечение бюджета возвращает 504 `request_timeout`. Пул backend ограничен 16 открытыми и 8 простаивающими соединениями на экземпляр.
+
+### Режим хранения (#37)
+
+API по умолчанию требует PostgreSQL. Отсутствие DSN, неизвестный режим или недоступная при запуске БД приводят к ненулевому коду выхода. Явный режим memory не сохраняет данные и возвращает 503 на `/readyz`, 200 на `/livez`. Compose использует postgres.
+
+Замеры workers: [docs/recommendation-benchmark.md](docs/recommendation-benchmark.md).

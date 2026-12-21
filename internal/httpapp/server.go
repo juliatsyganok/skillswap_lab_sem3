@@ -68,6 +68,9 @@ func NewServer(
 			return nil, fmt.Errorf("seed demo data: %w", err)
 		}
 
+		if cfg.DemoMode {
+			readiness = func(context.Context) error { return fmt.Errorf("demo storage is not ready for full API") }
+		}
 		state = memory
 		profiles = users
 	}
