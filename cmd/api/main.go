@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,26 +52,43 @@ func run(logger *slog.Logger) error {
 	)
 	defer releaseSignals()
 
+	mode, dsn, err := storageConfig(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+
 	var db *sql.DB
 	var stores []httpapp.Stores
 
-	if dsn := os.Getenv("SKILLSWAP_DATABASE_URL"); dsn != "" {
+	if mode == "postgres" {
 		db, err = sql.Open("pgx", dsn)
 
 		if err != nil {
 			return fmt.Errorf("invalid SKILLSWAP_DATABASE_URL")
 		}
 		defer db.Close()
+		db.SetMaxOpenConns(16)
+		db.SetMaxIdleConns(8)
+		ctx, cancel := context.WithTimeout(stop, cfg.CommandTimeout)
+		err = db.PingContext(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("PostgreSQL startup connection failed")
+		}
 
 		stores = append(stores, httpapp.Stores{
 			Agreements: storage.NewPostgresAgreementStore(db),
 			Profiles:   storage.NewPostgresProfileStore(db),
-			Readiness:  db.PingContext,
+			Readiness: func(ctx context.Context) error {
+				var n int
+				return db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT o.version, r.agreement_canceled, ar.rating FROM offers o CROSS JOIN responses r CROSS JOIN agreement_ratings ar LIMIT 0) AS schema_probe`).Scan(&n)
+			},
 		})
 
 		logger.Info("using PostgreSQL storage")
 	} else {
-		logger.Info("using in-memory storage")
+		logger.Warn("using explicit in-memory demo storage; full API not ready")
+		cfg.DemoMode = true
 	}
 
 	rankingConn, err := grpc.NewClient(
@@ -225,4 +243,26 @@ func registerAgreements(
 	}
 
 	handler.Register(mux)
+}
+
+// storageConfig is validated before opening any network resources.
+func storageConfig(lookup func(string) (string, bool)) (string, string, error) {
+	mode, exists := lookup("SKILLSWAP_STORAGE_MODE")
+	if !exists {
+		mode = "postgres"
+	}
+	dsn, _ := lookup("SKILLSWAP_DATABASE_URL")
+	switch mode {
+	case "postgres":
+		if strings.TrimSpace(dsn) == "" {
+			return "", "", fmt.Errorf("SKILLSWAP_DATABASE_URL is required in postgres mode")
+		}
+	case "memory":
+		if strings.TrimSpace(dsn) != "" {
+			return "", "", fmt.Errorf("memory mode requires SKILLSWAP_DATABASE_URL to be unset")
+		}
+	default:
+		return "", "", fmt.Errorf("SKILLSWAP_STORAGE_MODE must be postgres or memory")
+	}
+	return mode, dsn, nil
 }

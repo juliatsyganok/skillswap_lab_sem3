@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 
@@ -41,7 +42,10 @@ func scanProfile(row scanner) (domain.User, error) {
 }
 
 func (s *PostgresProfileStore) Get(id string) (domain.User, error) {
-	row := s.db.QueryRow(`
+	return s.GetContext(context.Background(), id)
+}
+func (s *PostgresProfileStore) GetContext(ctx context.Context, id string) (domain.User, error) {
+	row := s.db.QueryRowContext(ctx, `
         SELECT id, offers, needs, format
         FROM profiles
         WHERE id = $1
@@ -51,7 +55,10 @@ func (s *PostgresProfileStore) Get(id string) (domain.User, error) {
 }
 
 func (s *PostgresProfileStore) List() ([]domain.User, error) {
-	rows, err := s.db.Query(`
+	return s.ListContext(context.Background())
+}
+func (s *PostgresProfileStore) ListContext(ctx context.Context) ([]domain.User, error) {
+	rows, err := s.db.QueryContext(ctx, `
         SELECT id, offers, needs, format
         FROM profiles
         ORDER BY id

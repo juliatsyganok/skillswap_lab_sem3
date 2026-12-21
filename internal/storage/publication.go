@@ -58,7 +58,7 @@ func (s *PostgresAgreementStore) Respond(ctx context.Context, c domain.ResponseC
  SELECT status, COALESCE(agreement_id, ''),
         id = $3 AND author_slot_id = $4 AND learner_slot_id = $5
         AND COALESCE(offer_version, 0) = $6
- FROM responses WHERE offer_id=$1 AND user_id=$2`, c.OfferID, c.UserID, c.ID, c.AuthorSlot, c.LearnerSlot, c.OfferVersion).Scan(&resp.Status, &resp.AgreementID, &same)
+ FROM responses WHERE id=$3 AND offer_id=$1 AND user_id=$2`, c.OfferID, c.UserID, c.ID, c.AuthorSlot, c.LearnerSlot, c.OfferVersion).Scan(&resp.Status, &resp.AgreementID, &same)
 	if err == nil {
 		if !same {
 			return domain.Response{}, false, domain.ErrDuplicate
@@ -67,6 +67,13 @@ func (s *PostgresAgreementStore) Respond(ctx context.Context, c domain.ResponseC
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return domain.Response{}, false, storageError(err)
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM responses WHERE offer_id=$1 AND user_id=$2 AND NOT agreement_canceled)`, c.OfferID, c.UserID).Scan(&exists); err != nil {
+		return domain.Response{}, false, storageError(err)
+	}
+	if exists {
+		return domain.Response{}, false, domain.ErrDuplicate
 	}
 	if status != domain.OfferActive || version != c.OfferVersion {
 		return domain.Response{}, false, domain.ErrStaleOffer

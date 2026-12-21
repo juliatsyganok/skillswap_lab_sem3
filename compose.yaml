@@ -69,6 +69,7 @@ services:
     stop_grace_period: 8s
     environment:
       <<: *database-env
+      SKILLSWAP_STORAGE_MODE: postgres
       SKILLSWAP_ADDR: 0.0.0.0:8080
       SKILLSWAP_UPSTREAM_URL: http://directory:8081
       SKILLSWAP_RANKING_ADDR: ranking:9090

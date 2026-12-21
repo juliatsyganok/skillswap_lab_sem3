@@ -14,6 +14,7 @@ var (
 	ErrPartialOverlap    = errors.New("partial overlap")
 	ErrSameSlots         = errors.New("same slots")
 	ErrCommandConflict   = errors.New("command conflict")
+	ErrRatingConflict    = errors.New("rating already recorded with another value")
 	ErrRetryable         = errors.New("transaction retryable")
 	ErrCommitUnconfirmed = errors.New("commit unconfirmed")
 	ErrInvariant         = errors.New("invariant violation")

@@ -154,6 +154,37 @@ func TestApplyBaselineAdoptsLegacySchema(t *testing.T) {
 	}
 }
 
+func TestApplyRatingsToLegacyCompletion(t *testing.T) {
+	db := testDatabase(t)
+	for _, name := range []string{
+		"001_agreements.sql", "002_completion.sql", "003_engagements.sql",
+		"004_profiles.sql", "005_offer_version.sql", "006_response_version.sql",
+		"fixtures/demo.sql",
+	} {
+		body, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execSQL(t, db, string(body))
+	}
+	execSQL(t, db, `DELETE FROM reservations WHERE agreement_id = 'agreement-1';
+		UPDATE agreements SET status = 'completed', revision = 2,
+		result_summary = 'Legacy completion', result_rating = 5 WHERE id = 'agreement-1'`)
+
+	if err := Apply(t.Context(), db, 6, false); err != nil {
+		t.Fatal(err)
+	}
+	requireSQL(t, db, `SELECT EXISTS (SELECT 1 FROM agreements WHERE id = 'agreement-1'
+		AND status = 'completed' AND revision = 2 AND result_summary = 'Legacy completion' AND result_rating = 5)
+		AND NOT EXISTS (SELECT 1 FROM agreement_ratings)
+		AND EXISTS (SELECT 1 FROM skillswap_migrations WHERE name = '007_agreement_ratings.sql')`)
+	execSQL(t, db, "INSERT INTO agreement_ratings VALUES ('agreement-1','learner','author',1)")
+	if err := Apply(t.Context(), db, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	requireSQL(t, db, "SELECT count(*) = 1 FROM agreement_ratings WHERE rated_id = 'author' AND rating = 1")
+}
+
 func TestApplySerializesConcurrentRunners(t *testing.T) {
 	db := testDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
