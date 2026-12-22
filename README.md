@@ -1,20 +1,22 @@
 # SkillSwap
 
-> **Состояние проекта:** по итогам выполнения лабораторных работ № 1–4.
+> **Состояние проекта:** по итогам выполнения лабораторных работ № 1–6.
 
 Командный учебный проект по разработке сервиса на Go для обмена навыками между пользователями.
 
 **Командные договорённости ЛР1:** распределение ответственности и доменные контракты приведены в разделе ЛР1.
 
-[API-контракт ЛР3–ЛР4](api-contract.md).
+[API-контракт проекта](api-contract.md).
 
 ## Состояние проекта
 
-Реализованные компоненты ЛР1–ЛР4 объединены в `main` (PR [#23](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/23), `55a668b`). База ЛР3 для ЛР4: `4ab537d`; исходная реализация переноса: `8a21fc5`. В коммите `be1600e` в `main` также вошла интеграция предложений, откликов и профилей с PostgreSQL. Внешняя HTTP-зависимость C вошла в `main` через PR [#25](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/25). Редактирование описания предложения с проверкой версии реализовано в ветке `feature/lr4-offer-version`.
+Реализованные компоненты ЛР1–ЛР4 объединены в `main` (PR [#23](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/23), `55a668b`). База ЛР3 для ЛР4: `4ab537d`; исходная реализация переноса: `8a21fc5`. В коммите `be1600e` в `main` также вошла интеграция предложений, откликов и профилей с PostgreSQL. Внешняя HTTP-зависимость C вошла в `main` через PR [#25](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/25). Редактирование описания предложения с проверкой версии объединено в `main` через PR [#27](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/27).
+
+ЛР5–6 объединены в `main`: рекомендации и ограничение конкурентной нагрузки — PR [#28](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/28), сквозной бизнес-сценарий — [#29](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/29), gRPC-ранжирование — [#30](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/30), инфраструктура и жизненный цикл — [#31](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/31). Исправления замечаний №32–37 объединены через PR [#38](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/38), `f04b5ea`. На этом коммите 22.12.2026 успешно выполнены локальные проверки, интеграционные тесты PostgreSQL, сквозная приёмка и замеры workers.
 
 ## Технологии
 
-Go 1.27.1, PostgreSQL 17 (postgres:17-alpine), pgx v5.13.0, net/http, JSON, Docker Compose, GitHub Actions.
+Go 1.27.1, PostgreSQL 17 (postgres:17-alpine), pgx v5.13.0, net/http, JSON, gRPC, Protocol Buffers, Docker Compose, GitHub Actions.
 
 ## ЛР1. Доменные контракты
 
@@ -196,7 +198,7 @@ go test -v ./internal/engagementapi ./cmd/api
 Повтор участником возвращает `changed: false`, не увеличивает ревизию и
 не освобождает слоты повторно. Завершённую договорённость отменить нельзя.
 
-Для самой операции отмены используются таблицы миграций `001`/`002`; полный запуск приложения требует всех пяти миграций и фикстур по инструкции ниже. На свежей демо-фикстуре:
+Для самой операции отмены используются таблицы миграций `001`/`002`; полный запуск приложения требует всех восьми миграций и фикстур по инструкции ниже. На свежей демо-фикстуре:
 
 ```bash
 bash requests/cancellation.sh
@@ -263,7 +265,7 @@ A/B/D и GET договорённости не читают описание п�
 
 ## Запуск
 
-Команды рассчитаны на Bash/WSL. Требуются Git, Go, Docker Compose, psql и curl.
+Команды рассчитаны на Bash/WSL. Требуются Git, Go, Docker Compose, psql, curl и jq; для `make accept-mvp` также Make.
 
 ```bash
 git clone https://github.com/juliatsyganok/skillswap_lab_sem3.git
@@ -344,6 +346,11 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 | `SKILLSWAP_MAX_HEADER_BYTES` | `16384` | Лимит входящих заголовков в байтах |
 | `SKILLSWAP_IDLE_TIMEOUT` | `30s` | Предел простоя keep-alive соединения |
 | `SKILLSWAP_SHUTDOWN_TIMEOUT` | `5s` | Время ожидания активных запросов при остановке |
+| `SKILLSWAP_MAX_ACTIVE` | `16` | Максимум активных бизнес-запросов на экземпляр API |
+| `SKILLSWAP_MAX_QUEUE` | `32` | Максимум ожидающих бизнес-запросов |
+| `SKILLSWAP_REC_WORKERS` | `4` | Максимум параллельных задач получения признаков на запрос |
+| `SKILLSWAP_REC_BATCH_SIZE` | `10` | Размер пакета авторов |
+| `SKILLSWAP_REC_WINDOW` | `100` | Максимум кандидатов до ранжирования |
 | `SKILLSWAP_RANKING_ADDR` | `127.0.0.1:9090` | Адрес gRPC-сервиса ранжирования |
 | `SKILLSWAP_RANKING_TIMEOUT` | `500ms` | Таймаут gRPC-вызова в пределах `SKILLSWAP_COMMAND_TIMEOUT` |
 | `SKILLSWAP_RANKING_FALLBACK` | `true` | Разрешить локальный fallback при недоступности или некорректном ответе ranking |
@@ -369,10 +376,12 @@ curl -fsS -H 'X-Demo-User: learner' "$url/agreements/agreement-reply"
 | Метод и путь | Вход | Результат |
 | --- | --- | --- |
 | GET /healthz, GET /livez | — | 200, X-Request-ID |
-| GET /readyz | — | 200 при готовности, 503 при недоступности PostgreSQL |
+| GET /readyz | — | 200 при готовности, 503 при недоступности PostgreSQL или в режиме memory |
 | PUT /v1/engagements/{id}/acceptance | без тела и query | Состояние отклика, changed |
 | GET /v1/engagements/{id} | без тела и query | Состояние отклика |
 | `GET /v1/offers` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset` |
+| `POST /v1/offers` | ID, навык, формат, уровень | Созданное предложение |
+| `POST /v1/offers/{id}/responses` | ID отклика, offer_version, ID слотов | Созданный отклик |
 | `GET /v1/offers/{id}` | Владелец, без тела и query | Предложение, description, version |
 | `PUT /v1/offers/{id}` | expected_version, description | Сохранённое описание и новая version |
 | `GET /v1/recommendations` | `skill`, `limit` (1–50, default 20), `offset` (>=0, default 0) | `items`, `limit`, `offset`, `partial`, `fallback` |
@@ -427,7 +436,51 @@ psql "$SKILLSWAP_DATABASE_URL" -c "SELECT * FROM reservations WHERE agreement_id
 
 Ожидаются active, revision 2 и резервы slot-3/slot-4. Для отдельных сценариев на свежих фикстурах: `bash requests/engagements.sh`, `bash requests/directory.sh`, `bash requests/completion.sh`, `bash requests/cancellation.sh`. Сценарий `directory.sh` требует запущенные `cmd/api` и `cmd/directory`; последние два проверяют HTTP и БД, перед каждым восстановите чистую фикстуру.
 
-## ЛР5–6. Микросервис ранжирования (gRPC, Участник 3)
+## ЛР5–6. Рекомендации, конкурентность и микросервисы
+
+| Участник | Роль | Реализация | PR |
+| --- | --- | --- | --- |
+| [@Pavel-d6](https://github.com/Pavel-d6) | A | Публикация, отклик, подтверждение, проверка версии и прав, PostgreSQL | [#29](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/29) |
+| [@juliatsyganok](https://github.com/juliatsyganok) | B | Рекомендации, пакетное получение признаков, workers, ограничение активных запросов и очереди | [#28](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/28) |
+| [@Dev1lan](https://github.com/Dev1lan) | C | gRPC-сервис ранжирования, клиент, проверка ответа и fallback | [#30](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/30) |
+| [@kontar0](https://github.com/kontar0) | D | Compose, миграции, readiness, shutdown, сквозная приёмка и CI | [#31](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/31) |
+
+### Рекомендации и конкурентность (B)
+
+Обычная выдача `GET /v1/offers` сохраняет прежний порядок. `GET /v1/recommendations` сначала отбирает допустимые предложения в ограниченное детерминированное окно (100 по умолчанию), затем получает признаки, ранжирует кандидатов и применяет пагинацию. Профили и репутация запрашиваются пакетами по уникальным ID авторов; разные предложения одного автора сохраняются в выдаче. Отсутствие обязательного профиля исключает кандидата, отсутствие необязательной репутации не исключает его. Неполные признаки обозначаются `partial`, использование локального ранжирования — `fallback`.
+
+Варианты получения признаков: последовательное чтение пакетов (`workers=1`) и ограниченное параллельное чтение (`workers>1`). Второй вариант уменьшает задержку одиночного запроса, но увеличивает конкуренцию за соединения. Контекст запроса ограничивает ожидание и выполнение операций; после отмены сервис дожидается завершения запущенных задач. При изменении размера окна, пакета, пула или профиля нагрузки выбор workers необходимо проверить повторно.
+
+Глобальный admission limiter ограничивает активные бизнес-запросы (16) и очередь (32) на экземпляр API. При заполнении возвращается 503 `backend_overloaded`; отмена ожидания освобождает место. Пробы здоровья не занимают эти места. Лимит workers действует внутри запроса и не заменяет глобальный лимит или пул БД (16 открытых, до 8 простаивающих соединений). При нескольких экземплярах API суммарные лимиты увеличиваются.
+
+### Замеры workers
+
+Замеры выполнены 22.12.2026 на `f04b5ea`, Intel Core i7-12700H (20 логических процессоров), WSL2, Go 1.27.1, PostgreSQL 17.12 в Docker. Изолированная схема: 100 авторов, предложений и полученных оценок; окно 100, пакет 10, бюджет 2 с, пул 16/8. Три серии по 120 запросов после прогрева для каждой конфигурации, без `-race`. Всего 3600 измеряемых запросов, 0 ошибок. В таблице — медианы трёх серий.
+
+| Workers | Клиенты | p50, мс | p95, мс | Успешных запросов/с | Пик обращений | Пик соединений |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 11.356 | 14.077 | 83.37 | 1 | 1 |
+| 2 | 1 | 6.768 | 8.497 | 142.73 | 2 | 2 |
+| 4 | 1 | 6.134 | 8.020 | 158.61 | 4 | 4 |
+| 8 | 1 | 5.746 | 7.620 | 164.44 | 8 | 8 |
+| 16 | 1 | 14.216 | 18.365 | 67.86 | 10 | 10 |
+| 1 | 8 | 17.506 | 20.161 | 447.05 | 8 | 8 |
+| 2 | 8 | 14.670 | 28.531 | 441.82 | 16 | 16 |
+| 4 | 8 | 14.031 | 28.218 | 491.00 | 32 | 16 |
+| 8 | 8 | 16.636 | 29.340 | 409.20 | 64 | 16 |
+| 16 | 8 | 18.557 | 30.398 | 363.90 | 79 | 16 |
+
+При одном клиенте четыре workers увеличивают RPS на 90,2% и снижают p95 на 43,0% относительно последовательного режима. При восьми клиентах четыре workers дают наибольший измеренный медианный RPS (491 против 447,05), но p95 возрастает на 40,0%. При 8 и 16 workers конкурентная пропускная способность падает. Сохранено значение `SKILLSWAP_REC_WORKERS=4` как компромисс; если приоритетом станет p95 при конкурентной нагрузке, следует повторно рассмотреть один worker.
+
+Замер выполняет полный Search с одинаковым локальным ранжированием, без HTTP, gRPC и admission. Пик обращений включает ожидание пула; пик соединений оценивается выборкой. При 16 workers на один запрос приходится не более 10 пакетов. Результаты не являются измерением пропускной способности всего HTTP API. Методика: [docs/recommendation-benchmark.md](docs/recommendation-benchmark.md), исходные серии: [docs/benchmarks/workers.csv](docs/benchmarks/workers.csv).
+
+```bash
+go test -tags=integration -run '^TestRecommendationWorkersMeasurement$' -count=1 -v ./cmd/api
+```
+
+Требуется `SKILLSWAP_TEST_DATABASE_URL` отдельной тестовой БД.
+
+### Микросервис ранжирования (gRPC, C)
 
 Отдельный процесс `cmd/ranking` реализует gRPC-контракт [proto/ranking/v1/ranking.proto](proto/ranking/v1/ranking.proto) (`internal/rankingpb`, сервис `ranking.v1.RankingService/Rank`) и стандартный gRPC healthcheck (`grpc.health.v1.Health`). Backend создаёт один переиспользуемый `*grpc.ClientConn` при старте и закрывает его после завершения активных HTTP-обработчиков.
 
@@ -481,13 +534,33 @@ go test -race -tags=integration -count=1 ./...
 
 GitHub Actions (`.github/workflows/ci.yml`) запускает Go-проверки с PostgreSQL 17 и отдельную задачу `accept-mvp` на Docker Compose. Интеграционные тесты создают и удаляют собственные схемы. [История запусков CI](https://github.com/juliatsyganok/skillswap_lab_sem3/actions).
 
-## Ограничения
+### Итоги проверок 22.12.2026
 
-- В режиме PostgreSQL используется общая БД; исходные демонстрационные договорённости, предложения, отклики и профили загружаются фикстурами. Создание предложений и откликов доступно через HTTP API в режиме PostgreSQL.
-- X-Demo-User не является защищённой аутентификацией.
-- Редактор предложения меняет только описание. Навык, формат, стороны и условия переноса этим маршрутом не редактируются. Договорённости не читают описание предложения при выдаче своего состояния.
-- Перенос не поддерживает частичное совпадение старых и новых слотов; предложения переноса и согласия создаются фикстурами, отдельные HTTP-команды их создания не входят в описанный API.
+Проверенный коммит `f04b5ea` в `main`.
 
+| Проверка | Результат |
+| --- | --- |
+| gofmt, go build, go test, go vet | Успешно |
+| go test -race -count=1 ./... | Успешно |
+| go test -race -tags=integration -count=1 -v ./... | Успешно, PostgreSQL 17.12 |
+| Запуск Compose, livez, readyz, offers, recommendations | HTTP 200; ranking без fallback |
+| make accept-mvp | accept-mvp passed |
+| Замеры workers без -race | PASS, 3600 запросов, 0 ошибок |
+
+Сквозная приёмка подтвердила блокировку запуска при ошибке миграции, публикацию и подтверждение, восстановление directory, ranking и PostgreSQL, штатную остановку и сохранение данных после пересоздания контейнеров. Текущий статус удалённого CI следует проверять по ссылке выше.
+
+### Исправления по итогам проверки
+
+| Замечание | Исправление | Проверка |
+| --- | --- | --- |
+| [#32](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/32) | Персональные оценки второй стороны, репутация по полученным оценкам | Интеграционные тесты оценок и репутации |
+| [#33](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/33) | Новый отклик после отмены с сохранением истории | Повторный отклик, поиск и рекомендации |
+| [#34](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/34) | Контекст чтения и ограничение пула БД | Блокировка таблицы, тайм-аут |
+| [#35](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/35) | Проверки конкурентного переноса и отката | TestTransferSharedSlot, TestTransferRollbackAfterDelete |
+| [#36](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/36) | Сравнение числа workers и документирование результатов | TestRecommendationWorkersMeasurement |
+| [#37](https://github.com/juliatsyganok/skillswap_lab_sem3/issues/37) | Явный режим хранения, отказ запуска без DSN, memory не готов | Тесты конфигурации и readiness |
+
+Исправления кода объединены в PR [#38](https://github.com/juliatsyganok/skillswap_lab_sem3/pull/38).
 
 ### Повторный отклик после отмены и бюджет чтения
 
@@ -499,4 +572,9 @@ GitHub Actions (`.github/workflows/ci.yml`) запускает Go-проверк
 
 API по умолчанию требует PostgreSQL. Отсутствие DSN, неизвестный режим или недоступная при запуске БД приводят к ненулевому коду выхода. Явный режим memory не сохраняет данные и возвращает 503 на `/readyz`, 200 на `/livez`. Compose использует postgres.
 
-Замеры workers: [docs/recommendation-benchmark.md](docs/recommendation-benchmark.md).
+## Ограничения
+
+- В режиме PostgreSQL используется общая БД; исходные демонстрационные договорённости, предложения, отклики и профили загружаются фикстурами. Создание предложений и откликов доступно через HTTP API в режиме PostgreSQL.
+- X-Demo-User не является защищённой аутентификацией.
+- Редактор предложения меняет только описание. Навык, формат, стороны и условия переноса этим маршрутом не редактируются. Договорённости не читают описание предложения при выдаче своего состояния.
+- Перенос не поддерживает частичное совпадение старых и новых слотов; предложения переноса и согласия создаются фикстурами, отдельные HTTP-команды их создания не входят в описанный API.
